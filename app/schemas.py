@@ -67,3 +67,24 @@ class DisputeAnalysisResponse(BaseModel):
     settlement_options: list[SettlementOption] = Field(min_length=3, max_length=3)
     cited_rules: list[RuleSnippet]
     disclaimer: str
+
+
+class NoticeGenerateRequest(BaseModel):
+    extracted_data: InvoiceData
+    interest_breakdown: InterestBreakdown
+    analysis: DisputeAnalysisResponse
+    selected_option_id: str | None = None
+    format: Literal["markdown", "text", "json"] = "markdown"
+    recipient_role: Literal["buyer", "seller", "msefc"] = "buyer"
+
+
+class NoticeGenerateResponse(BaseModel):
+    case_id: str
+    invoice_number: str | None = None
+    selected_option_id: str
+    recipient_role: Literal["buyer", "seller", "msefc"]
+    format: Literal["markdown", "text", "json"]
+    subject: str
+    body: str
+    cited_rules: list[RuleSnippet]
+    disclaimer: str

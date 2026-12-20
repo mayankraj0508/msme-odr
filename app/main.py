@@ -5,18 +5,26 @@ from __future__ import annotations
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.schemas import CaseUploadResponse, DisputeAnalysisResponse, DisputeAnalyzeRequest
+from app.schemas import (
+    CaseUploadResponse,
+    DisputeAnalysisResponse,
+    DisputeAnalyzeRequest,
+    NoticeGenerateRequest,
+    NoticeGenerateResponse,
+)
 from app.services.interest import calculate_interest
+from app.services.notice import UnknownOptionError, build_notice
 from app.services.parser import parse_invoice_pdf
 from app.services.rag import retrieve_rules
 from app.services.settlement import analyze_settlement
 
 app = FastAPI(
     title="MSME Online Dispute Resolution API",
-    version="0.2.0",
+    version="0.3.0",
     description=(
         "Parse a supplier invoice PDF, estimate MSMED Act Section 16 interest, "
-        "and propose three deterministic settlement options."
+        "propose three deterministic settlement options, and draft a conciliation "
+        "notice from those supplied figures."
     ),
 )
 
@@ -86,3 +94,11 @@ async def upload_case(
 @app.post("/analyze-dispute", response_model=DisputeAnalysisResponse)
 def analyze_dispute(payload: DisputeAnalyzeRequest) -> DisputeAnalysisResponse:
     return analyze_settlement(payload)
+
+
+@app.post("/generate-notice", response_model=NoticeGenerateResponse)
+def generate_notice(payload: NoticeGenerateRequest) -> NoticeGenerateResponse:
+    try:
+        return build_notice(payload)
+    except UnknownOptionError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
