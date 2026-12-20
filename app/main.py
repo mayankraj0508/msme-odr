@@ -5,17 +5,18 @@ from __future__ import annotations
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.schemas import CaseUploadResponse
+from app.schemas import CaseUploadResponse, DisputeAnalysisResponse, DisputeAnalyzeRequest
 from app.services.interest import calculate_interest
 from app.services.parser import parse_invoice_pdf
 from app.services.rag import retrieve_rules
+from app.services.settlement import analyze_settlement
 
 app = FastAPI(
     title="MSME Online Dispute Resolution API",
-    version="0.1.0",
+    version="0.2.0",
     description=(
-        "Day 1 MVP: parse a supplier invoice PDF, estimate MSMED Act Section 16 "
-        "interest, and retrieve the most relevant rule sections."
+        "Parse a supplier invoice PDF, estimate MSMED Act Section 16 interest, "
+        "and propose three deterministic settlement options."
     ),
 )
 
@@ -80,3 +81,8 @@ async def upload_case(
         interest_breakdown=breakdown,
         relevant_rules=rules,
     )
+
+
+@app.post("/analyze-dispute", response_model=DisputeAnalysisResponse)
+def analyze_dispute(payload: DisputeAnalyzeRequest) -> DisputeAnalysisResponse:
+    return analyze_settlement(payload)
