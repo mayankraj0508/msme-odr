@@ -1,0 +1,82 @@
+"""FastAPI entrypoint for the MSME Online Dispute Resolution MVP."""
+
+from __future__ import annotations
+
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.schemas import CaseUploadResponse
+from app.services.interest import calculate_interest
+from app.services.parser import parse_invoice_pdf
+from app.services.rag import retrieve_rules
+
+app = FastAPI(
+    title="MSME Online Dispute Resolution API",
+    version="0.1.0",
+    description=(
+        "Day 1 MVP: parse a supplier invoice PDF, estimate MSMED Act Section 16 "
+        "interest, and retrieve the most relevant rule sections."
+    ),
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.get("/health")
+def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.post("/upload-case", response_model=CaseUploadResponse)
+async def upload_case(
+    file: UploadFile = File(...),
+    has_written_agreement: bool = Query(
+        False,
+        description=(
+            "Set true when the supplier has a written payment agreement, including "
+            "when the PDF does not say so. When left false, a written-agreement "
+            "mention extracted from the PDF is kept."
+        ),
+    ),
+) -> CaseUploadResponse:
+    filename = file.filename or ""
+    if not filename.lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Upload a PDF invoice.")
+
+    pdf_bytes = await file.read()
+    if not pdf_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    if not pdf_bytes.startswith(b"%PDF"):
+        raise HTTPException(status_code=400, detail="File is not a PDF.")
+
+    try:
+        extracted = parse_invoice_pdf(pdf_bytes)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    if has_written_agreement:
+        extracted.has_written_agreement = True
+
+    breakdown = calculate_interest(extracted)
+    agreement = "yes" if extracted.has_written_agreement else "no"
+    dispute_query = (
+        "MSMED Act section 15 section 16 overdue payment compound interest "
+        "monthly rests three times RBI bank rate 45 day cap 15 day appointed day "
+        f"written agreement {agreement} days overdue {breakdown.days_overdue} "
+        f"amount {extracted.amount:.2f} {extracted.currency} "
+        "MSEFC Samadhaan recovery documentation invoice purchase order "
+        "delivery challan written agreement"
+    )
+    rules = retrieve_rules(dispute_query, top_k=3)
+    return CaseUploadResponse(
+        filename=filename,
+        extracted_data=extracted,
+        interest_breakdown=breakdown,
+        relevant_rules=rules,
+    )

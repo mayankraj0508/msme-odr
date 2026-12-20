@@ -1,0 +1,61 @@
+Section 15 — Payment within 45 days, or 15 days if there is no written agreement
+
+Section 15 of the Micro, Small and Medium Enterprises Development (MSMED) Act, 2006 requires a buyer to pay a micro or small enterprise supplier on or before the date agreed in writing. Where there is no written agreement on the payment period, the buyer must pay before the appointed day.
+
+The appointed day is the day immediately after the 15-day period counted from the day of acceptance, or the day of deemed acceptance, of the goods or services. If the buyer does not raise a written objection within 15 days of delivery, acceptance is typically treated as deemed.
+
+A written agreement may set a shorter or longer credit period, but the period cannot exceed 45 days from acceptance or deemed acceptance. A clause that grants more than 45 days does not postpone the statutory clock. Interest exposure therefore starts from the day after the agreed due date, or from the day after the 45-day cap when the written due date is longer, and from the appointed day when there is no written agreement.
+
+Invoice date is often used as a practical proxy for the acceptance date when the delivery or acceptance record is not filed with the claim. A delayed-payment case should still record the actual acceptance date when a delivery challan, GRN, or email trail shows a different day.
+
+---
+
+Section 16 — Compound interest at three times the RBI bank rate, with monthly rests
+
+Section 16 applies when the buyer fails to pay as required by Section 15. The buyer is liable to pay compound interest with monthly rests on the unpaid amount from the appointed day or, where a written date was agreed, from the day immediately following that date.
+
+The annual rate is three times the bank rate notified by the Reserve Bank of India. With the configured bank rate of 6.75 percent, the statutory rate used by this estimator is 20.25 percent per annum. The rate in a live filing should follow the bank rate notified for the overdue period; the figure above is the application's configured constant.
+
+Monthly rests mean the unpaid principal and the interest already accrued are rested at each month. A standard estimate uses a 30-day month: compound for every completed 30-day block, then charge simple interest for the leftover days on that rested balance. Interest = balance after full months, plus the fractional-month charge, minus the original principal. The math is deterministic. It is a filing estimate, not a Facilitation Council award.
+
+Parties cannot contract out of Section 16. A clause that waives statutory interest or substitutes a lower rate does not displace the Act.
+
+---
+
+Section 17 and 18 — Recovery of the dues and reference to the MSEFC (Samadhaan)
+
+Section 17 makes the buyer liable to pay the supplier the amount due, together with interest under Section 16, for the goods supplied or services rendered.
+
+Section 18 lets any party refer a dispute on that amount to the Micro and Small Enterprises Facilitation Council (MSEFC). Micro and small enterprises file delayed-payment applications on the MSME Samadhaan portal (samadhaan.msme.gov.in). The Council first attempts conciliation. If conciliation does not produce a settlement, the Council can take up the dispute as an arbitration under the Arbitration and Conciliation Act, 1996. An award can be challenged in the competent court under that Act. Filing with the Council does not require the supplier to first file a civil suit for the same claim.
+
+A practical reference states the buyer and supplier names, Udyam registration, invoice and purchase-order numbers, the acceptance date, the unpaid principal, the Section 16 interest calculation, and the documents in the checklist below. The Council's jurisdiction is tied to the supplier's location. Medium enterprises are outside the delayed-payment provisions that Sections 15 to 18 confer on micro and small enterprises.
+
+---
+
+Documentation checklist — Invoice, purchase order, delivery challan, and written agreement or emails
+
+File the records that prove supply, acceptance, the price, and the payment terms. Councils and opposite parties typically expect:
+
+1. Tax invoice, with invoice number, invoice date, buyer, supplier, and the amount still unpaid. A ledger or bank statement showing no matching credit strengthens the claim.
+2. Purchase order or the email or letter that ordered the goods or services, including the agreed price and any credit period.
+3. Delivery challan, e-way bill, lorry receipt, or goods receipt note (GRN). These fix the delivery date used to test acceptance and deemed acceptance.
+4. Written agreement, if one exists, or the email trail that shows the payment terms. If no agreement was signed, say so plainly: the 15-day appointed-day rule then applies, and the 45-day cap is only the maximum for a written credit period.
+5. Udyam registration certificate of the supplier, valid for the supply period, showing micro or small status.
+6. Reminder emails, a demand notice, and any part-payment receipts. Part payment reduces principal from the date it was received; it does not erase interest already accrued on the unpaid balance.
+
+Keep scans readable and name files with the invoice number. A one-page chronology (order, delivery, invoice, due date, reminders, payments) helps the Council reconcile the interest start date.
+
+---
+
+Illustrative MSME dispute summaries and typical settlement patterns
+
+These three composites are typical patterns seen in delayed-payment matters. They are illustrations for retrieval and drafting, not reports of a particular Council award.
+
+Summary A — Tooling invoice, written 45-day term, settled in conciliation.
+A precision-tooling micro enterprise supplied parts against a purchase order and a short written agreement that required payment in 45 days. The buyer, an auto-component company, accepted the goods and then stopped responding after the due date. The claim was the invoice principal plus Section 16 interest at three times the bank rate with monthly rests. In conciliation the buyer paid the full principal and about half to two-thirds of the accrued statutory interest, in two instalments over 60 days, and the supplier withdrew the reference. This is a common early settlement when delivery documents are clean and the buyer wants to avoid an award of the entire interest.
+
+Summary B — No written agreement, 15-day clock, principal paid and interest negotiated.
+A job-work unit had only email purchase instructions and no credit-period clause. The buyer treated the invoice as a 60-day bill. The supplier's notice recalculated the appointed day as the day after 15 days from the GRN date and claimed compound interest from that day. The buyer disputed the start date but not the supply. The usual settlement in this pattern is payment of the full principal within 30 days of the first conciliation hearing, plus a reduced interest figure closer to one or two times the bank rate, recorded as a consent settlement. Where the buyer still refuses, Councils tend to apply the statutory 15-day appointed day rather than the buyer's internal 60-day policy.
+
+Summary C — Part payment and a due date beyond 45 days, award-style outcome.
+A small fabrication unit had a one-year rate contract saying "payment in 90 days". The buyer paid 30 percent of a large invoice after four months and left the rest. The supplier treated the contractual 90-day term as cut down by the Section 15 cap of 45 days, charged Section 16 interest on the unpaid balance from the day after that capped date, and gave credit for the part payment from the date it hit the bank. When conciliation failed, the reference proceeded as arbitration. The typical contested outcome is an award for the unpaid principal and interest calculated at three times the notified bank rate with monthly rests, with the 45-day cap enforced and the part payment appropriated first to accrued interest only if the parties or the award say so; otherwise it is often credited to principal from the receipt date. Buyers who pay after the reference is filed frequently still face interest up to the date of the award.
