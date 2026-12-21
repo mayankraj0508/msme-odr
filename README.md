@@ -1,113 +1,121 @@
 # MSME Online Dispute Resolution
 
-A supplier uploads a text invoice PDF. The API estimates delayed-payment interest under the MSMED Act, 2006, offers three settlement options, and drafts a conciliation notice from those figures. The demo UI runs the same three calls in the browser.
-
-The flow is:
-
-1. `POST /upload-case` reads the PDF and returns the invoice plus a Section 16 interest breakdown.
-2. `POST /analyze-dispute` scores fairness and returns three settlement options. It does not recompute interest.
-3. `POST /generate-notice` drafts a Section 15 / 16 / 18 notice from the invoice, the breakdown, and the analysis. It does not invent amounts or a Council award.
-
-Section 16 interest is `3 × RBI_BANK_RATE_PERCENT` (default bank rate **6.75%**, so **20.25%** per annum) with monthly rests. The arithmetic is plain Python.
-
-This is a discussion aid. It is not legal advice and not a Micro and Small Enterprises Facilitation Council award.
+This stateless FastAPI MVP reads a single unpaid INR invoice, estimates delayed-payment interest for an eligible micro or small supplier, compares three proposals and drafts a Section 18 conciliation notice. It does not verify eligibility, send a notice, file a reference or issue a Council award. Seek professional review before relying on the figures or terms.
 
 ## Run locally
 
-From the project root:
+Use Python 3.12. From the project root on macOS or Linux run
 
-```powershell
+```sh
 python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-uvicorn app.main:app --reload
+. .venv/bin/activate
+python -m pip install -r requirements-dev.txt
+uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-On macOS or Linux, activate with `source .venv/bin/activate`.
+On Windows PowerShell activate with `.\.venv\Scripts\Activate.ps1`. Open [the UI](http://127.0.0.1:8000/ui) through the server. Try `sample_overdue_invoice.pdf` (INV-2026-0412, INR 250,000, written terms, payment deadline 2026-09-15). Regenerating the sample is optional and requires ReportLab. The UI uses the current origin with self-hosted CSS and JS. Serve it over HTTP or HTTPS.
 
-- Demo UI: `http://127.0.0.1:8000/ui`
-- API status: `GET http://127.0.0.1:8000/`
-- Health: `GET http://127.0.0.1:8000/health`
-- Interactive docs: `http://127.0.0.1:8000/docs`
+## API and input contract
 
-The UI is static HTML, CSS, and JavaScript served by the same process. Bootstrap 5 loads from a CDN in the browser. `API_BASE_URL` at the top of `frontend/app.js` is empty by default, so a page served by FastAPI calls `window.location.origin`. A `file://` page falls back to `http://127.0.0.1:8000`. Set `API_BASE_URL` to a full origin, with no trailing slash, only when the page must call a different server.
+- `GET /` returns the API version and links. `GET /health` returns `{"status":"ok"}`. See `/docs` for interactive schemas.
+- `POST /upload-case` takes multipart field `file`. Use a text PDF up to 5 MiB, 20 pages and 100,000 extracted characters. Use separate labelled lines for supplier, buyer, invoice date, invoice number, total amount, and any acceptance date or written terms. ISO and Indian day-first numeric dates are supported. An explicit "Written Agreement: Yes" or `?has_written_agreement=true` confirms written terms. A printed due date alone does not. Pass `acceptance_date=YYYY-MM-DD` to override the PDF. Check every extracted value.
+- `POST /analyze-dispute` takes the resulting `extracted_data`, `interest_breakdown` and optional `installments` (integer 1–24, default 3). Optional API stance fields are accepted for compatibility and ignored. UI notes stay in the current tab. The result includes all three offers, explanations, scores and local rule summaries. Retrieval scores represent text similarity only.
+- `POST /generate-notice` takes those same invoice and breakdown fields plus the full `analysis` from step two. Choose `selected_option_id`, `recipient_role` (buyer, seller, msefc) and `format` (markdown, text, json). Defaults are highest score with display order breaking ties, buyer and Markdown. The UI requires explicit selection. Print or save as PDF via the browser.
+- Both later steps validate calculations against the supplied as-of date and current rate. The notice step also verifies the offers, rule text and scores. This checks internal consistency, not document authenticity. Re-upload old v0.3 responses or cases affected by a configuration change.
+- JSON errors use `detail`. HTTP 400 indicates malformed input, 413 a size limit, 422 unreadable or inconsistent data, 503 a busy reader and 500 an unexpected failure. OCR, password removal and manual correction are outside this app. It accepts one fully unpaid INR invoice, assumes INR if unmarked, and cannot interpret arbitrary layouts, multiple deliveries, credit notes, prior payments or exchange rates reliably.
 
-Check the API without a listening server:
+### Reproduce a complete request
 
-```powershell
-.\.venv\Scripts\python.exe tests/test_day3_flow.py
-.\.venv\Scripts\python.exe tests/test_deploy_smoke.py
+With the local server listening and the repository as the working directory, run
+
+```sh
+python - <<'PY'
+import httpx2 as http
+with http.Client(base_url="http://127.0.0.1:8000", timeout=30) as client:
+    with open("sample_overdue_invoice.pdf", "rb") as invoice:
+        upload = client.post("/upload-case", files={"file": invoice}).raise_for_status().json()
+    case = {k: upload[k] for k in ("extracted_data", "interest_breakdown")}
+    analysis = client.post("/analyze-dispute", json={**case, "installments": 3}).raise_for_status().json()
+    draft = client.post("/generate-notice", json={
+        **case, "analysis": analysis, "selected_option_id": "structured-installments",
+        "recipient_role": "buyer", "format": "markdown",
+    }).raise_for_status().json()
+    print(draft["body"])
+PY
 ```
 
-## Environment variables
+## Calculation conventions
 
-Copy `.env.example` to `.env` in the project root when you want to override a default. The process reads `.env` from the working directory. Do not commit `.env`.
+Refer to the MSMED Act 2006, Sections 2(b), 15, 16, 17 and 18. The bundled notes are summaries. Verify the effective legislation, applicable RBI bank rates and facts for each case.
 
-| Variable | Default | Used for |
+**Section 15.** Let A be the day of acceptance or deemed acceptance. Without a timely written objection, check the actual delivery or service date. Where an objection was made in writing within 15 days, verify when the supplier removed it. The app uses the supplied date, then the labelled acceptance date, then the invoice date as an explicit proxy. If none exists it rejects the estimate.
+
+- Without confirmed written payment terms, deadline D = A + 15 days. The appointed day is the next day.
+- With written terms, D = min(agreed due date, A + 45 days). A missing written due date uses the 45-day outer limit as a labelled assumption. Confirm the actual agreement. A written due date before acceptance is rejected.
+
+**Section 16.** Estimate through T, the current date in India at upload. Days overdue = max(0, T − D). No interest accrues through D. For positive delay, use the following model.
+
+```text
+P = unpaid principal
+B = configured annual RBI bank rate in percentage points
+r = 3 × B / 1200
+m = completed calendar month anniversaries of D through T
+d = days from the latest anniversary (or D) to T
+L = days between that anniversary and the next one
+I = round_half_up(P × ((1 + r)^m × (1 + r × d/L) − 1), 2)
+total = P + I
+```
+
+Anniversaries use the original day of D, clamped to each month end. For a 31 January 2024 deadline the next rests are 29 February and 31 March. At B = 4%, P = INR 10,000, interest on those dates is INR 100 and INR 201. The estimate uses Decimal arithmetic and rounds interest once to paise. The partial-month convention and constant rate are modelling choices. The default B = 6.75% gives 20.25% annually and is illustrative, with no live or historical rate lookup.
+
+**Settlement and Section 18.** All offers retain principal. The first two are example negotiating terms inherited from this MVP. No rule mandates these discounts or dates. Let H be the included interest, rounded half up to whole paise.
+
+| Option | H | Proposed timing |
 | --- | --- | --- |
-| `RBI_BANK_RATE_PERCENT` | `6.75` | Section 16 rate is three times this bank rate |
-| `ALLOWED_ORIGINS` | `*` | Comma-separated browser origins, or `*` for any origin |
+| fast-track-waiver | I/2 | One payment within 15 days of agreement |
+| structured-installments | 2I/3 | Every 30 days from day 30 through day 30 × n |
+| msefc-samadhaan | I | Full claim for discussion, no payment date guaranteed |
 
-The server does not read `PORT`. Pass it on the command line, as below. The API does not use cookies, so CORS does not allow credentialed requests.
+For instalments divide total paise by n. The first remainder payments get one extra paisa. Each must be positive. A reference to the MSEFC may lead to conciliation and, if unsuccessful, arbitration. The Section 18(5) 90-day decision period runs from reference and is not a collection promise. Further interest after T is excluded.
 
-## Deploy
+The **fairness score** measures interest split symmetry alone. With W = I − H, the score is `round_half_up(100 × (I − abs(H − W)) / I)` to the nearest integer. If I is zero all offers score 100. For INR 300 of interest the scores are 100, 67 and 0. Full recovery scoring zero means an entirely one-sided allocation of interest, with no judgment on the validity of the claim. The API returns the maximum as the headline and the UI and draft show the selected score. The separate `risk_level` is a delay band only. Zero days is low, 1–45 medium, above 45 high. The 45-day benchmark uses one maximum written credit window for comparison. It does not extend D or predict outcomes.
 
-```powershell
-pip install -r requirements.txt
-uvicorn app.main:app --host 0.0.0.0 --port $PORT
+## Verification
+
+Run from the repository root in an activated development environment.
+
+```sh
+python -m pytest -q
+python tests/test_deploy_smoke.py
+python tests/test_day3_flow.py
+ruff check app scripts tests
+node --check frontend/app.js
 ```
 
-On a host that sets `PORT` in the environment, that command binds the public port. Open `/` for the status JSON and `/ui` for the demo. Set `ALLOWED_ORIGINS` to the real site origin before a public launch. Leave `*` only for a local or open demo.
+Expect 38 passing tests, two PASS lines, no Ruff findings and no Node output. With a server running, check real Chromium at desktop and mobile widths.
 
-`requirements.txt` is the server install: FastAPI, Uvicorn, multipart uploads, PyMuPDF, Pydantic, and python-dotenv, plus HTTPX for the TestClient checks. Regenerating `sample_overdue_invoice.pdf` is optional and needs a separate `pip install reportlab` before `python scripts/generate_sample_invoice.py`. The committed PDF is enough for the demo.
-
-## Deploy to Render
-
-`render.yaml` is a Render Blueprint for one Python web service. Connect the repo in the Render dashboard and apply the blueprint (or create a web service with the same commands).
-
-- Build: `pip install -r requirements.txt`
-- Start: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
-- Health check: `/health`
-- `ALLOWED_ORIGINS` defaults to `*` for the demo. Set it to the real site origin before a locked-down launch.
-
-`Procfile` repeats that start command for hosts that read a Procfile.
-
-After the service is live, these paths are on the Render URL:
-
-| Path | What it is |
-| --- | --- |
-| `/` | API status JSON |
-| `/ui` | Demo UI |
-| `/docs` | Interactive API docs |
-| `/health` | Health check (`{"status":"ok"}`) |
-
-## Sample invoice
-
-`sample_overdue_invoice.pdf` is Sharma Precision Works to Bharat Auto Components Pvt Ltd, INV-2026-0412, invoice date 2026-08-01, due date 2026-09-15, Rs. 2,50,000, written agreement yes.
-
-```powershell
-curl.exe -X POST "http://127.0.0.1:8000/upload-case" -F "file=@sample_overdue_invoice.pdf"
+```sh
+python -m pip install playwright
+python -m playwright install chromium
+python scripts/check_ui.py http://127.0.0.1:8000
 ```
 
-Add `?has_written_agreement=true` when the PDF does not mention an agreement but the supplier has one. If you leave the flag false, a "Written Agreement: Yes" line on the invoice is still honoured. With no written agreement, the interest clock uses invoice date plus 15 days. A written due date later than 45 days is capped at 45 days.
+Alternatively set `CHROMIUM_PATH` to an installed Chromium executable. Expect PASS lines at 1280px and 390px covering failed upload and retry, comparison, keyboard selection, Markdown and JSON, with one page navigation.
 
-A scanned PDF with no text returns HTTP 422. This build does not run OCR.
+## Render checklist
 
-## Notice request
+1. Connect `mayankraj0508/msme-odr` branch `main` at the repository root. Apply `render.yaml` or confirm the existing service has equivalent settings. Verify the deployed commit in the Render dashboard. An existing manual service may ignore Blueprint changes.
+2. Build with `pip install -r requirements.txt` on Python 3.12.14. Start with `uvicorn app.main:app --host 0.0.0.0 --port $PORT`. The Procfile uses the same command. Set the health path to `/health`.
+3. Set `RBI_BANK_RATE_PERCENT` to a verified value before relying on estimates. Leave `ALLOWED_ORIGINS` empty for same-origin use or supply comma-separated exact browser origins. The Blueprint lists `https://msme-odr.onrender.com`. Avoid wildcard access. Local overrides can go in an untracked `.env` file.
+4. After a successful build and deploy, run the checks below. Expect HTTP 200 throughout, JS and CSS media types, version 0.4.0 and both browser PASS lines. Allow for a cold start.
 
-`POST /generate-notice` expects the upload fields and the full analysis object. Omit `selected_option_id` to feature the highest-fit option, or pass `fast-track-waiver`, `structured-installments`, or `msefc-samadhaan`. An unknown id returns HTTP 422. `format` is `markdown` (default), `text`, or `json`. `recipient_role` is `buyer` (default), `seller`, or `msefc`.
-
-`installments` on `POST /analyze-dispute` must be from 1 to 24. `0` returns HTTP 422. The demo form sends 1–12.
-
-```json
-{
-  "extracted_data": "<InvoiceData from POST /upload-case>",
-  "interest_breakdown": "<InterestBreakdown from POST /upload-case>",
-  "analysis": "<DisputeAnalysisResponse from POST /analyze-dispute>",
-  "selected_option_id": "structured-installments",
-  "format": "markdown",
-  "recipient_role": "buyer"
-}
+```sh
+base=https://msme-odr.onrender.com
+for path in / /health /docs /ui /app.js /styles.css; do
+  curl -fsS -o /dev/null -w "$path %{http_code} %{content_type}\n" "$base$path"
+done
+curl -fsS "$base/"
+python scripts/check_ui.py "$base"
 ```
 
-Interest figures move with the calendar date. Option ids do not.
+The reader runs one time-limited subprocess at a time per worker with a Linux memory cap. The app does not store cases in a database. Multipart handling may spool data to temporary storage and upload responses contain extracted invoice text. CORS is not access control. Before accepting confidential invoices, review logging and retention, access controls, rate limits, resource isolation and the applicable PyMuPDF licence. Use synthetic invoices for public testing.

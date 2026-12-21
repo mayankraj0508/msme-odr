@@ -3,9 +3,13 @@ services:
   - type: web
     name: msme-odr
     runtime: python
+    plan: free
+    branch: main
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /health
     envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.14"
       - key: ALLOWED_ORIGINS
-        value: "*"
+        value: "https://msme-odr.onrender.com"

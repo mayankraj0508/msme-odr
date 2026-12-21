@@ -1,10 +1,4 @@
-/**
- * API origin.
- * Leave this empty when FastAPI serves the page: calls use window.location.origin.
- * A page opened as file:// falls back to http://127.0.0.1:8000.
- * Set a full origin, with no trailing slash, to call another server.
- */
-const API_BASE_URL = "";
+const API_BASE_URL = window.location.origin;
 
 const state = {
   upload: null,
@@ -12,16 +6,6 @@ const state = {
   selectedOptionId: null,
   notice: null,
 };
-
-function apiBase() {
-  if (API_BASE_URL) {
-    return API_BASE_URL.replace(/\/$/, "");
-  }
-  if (window.location.protocol === "file:") {
-    return "http://127.0.0.1:8000";
-  }
-  return window.location.origin;
-}
 
 function money(amount, currency) {
   const formatted = Number(amount).toLocaleString("en-IN", {
@@ -54,6 +38,8 @@ function clearError(id) {
 }
 
 function setBusy(buttonId, spinId, labelId, busy, busyText, idleText) {
+  // Freeze all inputs together so responses cannot overwrite a different case.
+  document.querySelector("main").inert = busy;
   const button = document.getElementById(buttonId);
   document.getElementById(spinId).classList.toggle("d-none", !busy);
   document.getElementById(labelId).textContent = busy ? busyText : idleText;
@@ -84,13 +70,14 @@ async function errorMessage(response) {
 async function postJson(path, body) {
   let response;
   try {
-    response = await fetch(`${apiBase()}${path}`, {
+    response = await fetch(`${API_BASE_URL}${path}`, {
       method: "POST",
+      signal: AbortSignal.timeout(90000),
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
   } catch (_error) {
-    throw new Error("Network error. Check that the API is running and that this page is allowed to call it.");
+    throw new Error("Network error or timeout. Check your connection and try again.");
   }
   if (!response.ok) {
     throw new Error(await errorMessage(response));
@@ -123,6 +110,8 @@ function renderUpload(payload) {
     ["Written agreement", invoice.has_written_agreement ? "Yes" : "No"],
   ]);
   fillFacts("interest-facts", [
+    ["Estimate as of", interest.as_of],
+    ["Payment deadline", interest.payment_deadline],
     ["Days overdue", String(interest.days_overdue)],
     ["Principal", money(interest.principal, invoice.currency)],
     ["Accrued interest", money(interest.accrued_interest, invoice.currency)],
@@ -134,11 +123,12 @@ function renderUpload(payload) {
 }
 
 function renderAnalysis(analysis) {
+  document.getElementById("score-label").textContent = "Best interest split";
   document.getElementById("fairness-score").textContent = String(analysis.fairness_score);
   const badge = document.getElementById("risk-badge");
   const tone = { low: "text-bg-success", medium: "text-bg-warning", high: "text-bg-danger" };
   badge.className = `badge rounded-pill ${tone[analysis.risk_level] || "text-bg-secondary"}`;
-  badge.textContent = `${analysis.risk_level} risk`;
+  badge.textContent = `${analysis.risk_level} delay`;
   document.getElementById("analysis-summary").textContent = analysis.summary;
 
   const board = document.getElementById("option-cards");
@@ -150,6 +140,8 @@ function renderAnalysis(analysis) {
     const card = document.createElement("article");
     card.className = "option-card";
     card.tabIndex = 0;
+    card.setAttribute("role", "button");
+    card.setAttribute("aria-pressed", "false");
     card.dataset.optionId = option.id;
     if (option.id === state.selectedOptionId) {
       card.classList.add("selected");
@@ -159,7 +151,8 @@ function renderAnalysis(analysis) {
       <p class="option-total mb-2">${escapeHtml(money(option.total_payable, currency))}</p>
       <p class="mb-1">Principal ${escapeHtml(money(option.principal_payable, currency))}</p>
       <p class="mb-1">Interest ${escapeHtml(money(option.interest_payable, currency))}</p>
-      <p class="mb-1">${option.installment_count} instalment${option.installment_count === 1 ? "" : "s"} · ${option.estimated_timeline_days} days</p>
+      <p class="mb-1">Interest balance score ${option.fairness_score}/100</p>
+      <p class="mb-1">${escapeHtml(option.schedule)}</p>
       <p class="mb-0">${escapeHtml(option.rationale)}</p>
     `;
     card.addEventListener("click", () => selectOption(option.id));
@@ -177,8 +170,13 @@ function renderAnalysis(analysis) {
 }
 
 function selectOption(optionId) {
+  clearNotice();
   state.selectedOptionId = optionId;
+  document.getElementById("score-label").textContent = "Selected interest split";
+  document.getElementById("fairness-score").textContent =
+    state.analysis.settlement_options.find(option => option.id === optionId).fairness_score;
   document.querySelectorAll(".option-card").forEach((card) => {
+    card.setAttribute("aria-pressed", String(card.dataset.optionId === optionId));
     card.classList.toggle("selected", card.dataset.optionId === optionId);
   });
   syncNoticeButton();
@@ -285,24 +283,27 @@ async function onUpload(event) {
   const body = new FormData();
   body.append("file", file, file.name);
   const agreement = document.getElementById("written-agreement").checked;
-  const query = agreement ? "?has_written_agreement=true" : "";
+  const query = new URLSearchParams();
+  if (agreement) query.set("has_written_agreement", "true");
+  const acceptance = document.getElementById("acceptance-date").value;
+  if (acceptance) query.set("acceptance_date", acceptance);
   setBusy("upload-btn", "upload-spin", "upload-label", true, "Reading…", "Read invoice");
   try {
     let response;
     try {
-      response = await fetch(`${apiBase()}/upload-case${query}`, { method: "POST", body });
+      const suffix = query.size ? `?${query}` : "";
+      response = await fetch(`${API_BASE_URL}/upload-case${suffix}`, {
+        method: "POST", body, signal: AbortSignal.timeout(90000),
+      });
     } catch (_error) {
-      throw new Error("Network error. Check that the API is running and that this page is allowed to call it.");
+      throw new Error("Network error or timeout. Check your connection and try again.");
     }
     if (!response.ok) {
       throw new Error(await errorMessage(response));
     }
     state.upload = await response.json();
-    state.analysis = null;
-    state.selectedOptionId = null;
-    state.notice = null;
-    document.getElementById("analysis-result").classList.add("d-none");
-    document.getElementById("notice-sheet").classList.add("d-none");
+    clearAnalysis();
+    document.getElementById("case-status").textContent = "Reviewing " + state.upload.filename;
     document.getElementById("analyze-btn").disabled = false;
     document.getElementById("analyze-btn").dataset.blocked = "false";
     syncNoticeButton();
@@ -322,25 +323,20 @@ async function onAnalyze(event) {
     return;
   }
   const installments = Number(document.getElementById("installments").value);
-  if (!Number.isInteger(installments) || installments < 1 || installments > 12) {
-    showError("analyze-error", "Instalments must be a whole number from 1 to 12.");
+  if (!Number.isInteger(installments) || installments < 1 || installments > 24) {
+    showError("analyze-error", "Instalments must be a whole number from 1 to 24.");
     return;
   }
-  const buyer = document.getElementById("buyer-stance").value.trim();
-  const seller = document.getElementById("seller-stance").value.trim();
   const payload = {
     extracted_data: state.upload.extracted_data,
     interest_breakdown: state.upload.interest_breakdown,
-    buyer_stance: buyer || null,
-    seller_stance: seller || null,
     installments,
   };
   setBusy("analyze-btn", "analyze-spin", "analyze-label", true, "Comparing…", "Compare options");
   try {
     state.analysis = await postJson("/analyze-dispute", payload);
     state.selectedOptionId = null;
-    state.notice = null;
-    document.getElementById("notice-sheet").classList.add("d-none");
+    clearNotice();
     renderAnalysis(state.analysis);
   } catch (error) {
     showError("analyze-error", error.message);
@@ -401,8 +397,36 @@ function onDownload() {
   URL.revokeObjectURL(link.href);
 }
 
+function clearNotice() {
+  state.notice = null;
+  document.getElementById("notice-sheet").classList.add("d-none");
+  document.getElementById("notice-body").replaceChildren();
+  clearError("notice-error");
+}
+
+function clearAnalysis() {
+  state.analysis = null;
+  state.selectedOptionId = null;
+  document.getElementById("analysis-result").classList.add("d-none");
+  clearError("analyze-error");
+  clearNotice();
+  syncNoticeButton();
+}
+
+function invoiceChanged() {
+  if (!state.upload) return;
+  state.upload = null;
+  document.getElementById("case-status").textContent = "Invoice inputs changed. Read the invoice again to update the estimate.";
+  document.getElementById("upload-result").classList.add("d-none");
+  document.getElementById("analyze-btn").disabled = true;
+  clearAnalysis();
+}
+
 document.addEventListener("DOMContentLoaded", () => {
-  document.getElementById("api-base-label").textContent = apiBase();
+  document.getElementById("upload-form").addEventListener("input", invoiceChanged);
+  document.getElementById("installments").addEventListener("input", clearAnalysis);
+  document.getElementById("notice-form").addEventListener("change", clearNotice);
+  document.getElementById("api-base-label").textContent = API_BASE_URL;
   document.getElementById("analyze-btn").dataset.blocked = "true";
   document.getElementById("notice-btn").dataset.blocked = "true";
   document.getElementById("upload-form").addEventListener("submit", onUpload);
@@ -411,4 +435,6 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("copy-btn").addEventListener("click", onCopy);
   document.getElementById("download-btn").addEventListener("click", onDownload);
   document.getElementById("print-btn").addEventListener("click", () => window.print());
+  document.getElementById("startup-warning").hidden = true;
+  document.getElementById("upload-btn").disabled = false;
 });

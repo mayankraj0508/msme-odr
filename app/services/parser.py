@@ -1,17 +1,21 @@
-"""Extract structured invoice fields from a text PDF.
-
-PyMuPDF reads the embedded text. A scanned or otherwise empty PDF raises
-ValueError and names the OCR fallback hook. This module does not run OCR.
-"""
+"""Extract labelled fields from a single fully unpaid INR invoice."""
 
 from __future__ import annotations
 
+import json
 import re
+import subprocess
+import sys
 from datetime import date
+from pathlib import Path
+from threading import Lock
 
-import pymupdf
+from pydantic import ValidationError
 
 from app.schemas import InvoiceData
+
+_READER = Path(__file__).with_name("pdf_text.py")
+_READER_LOCK = Lock()
 
 _PREVIEW_CHARS = 500
 
@@ -54,22 +58,33 @@ _AMOUNT_LABELS = (
     r"Amount",
 )
 
-_NOT_STATED = "Not stated on invoice"
+
+class ReaderBusyError(RuntimeError):
+    """The memory-limited reader is already handling another invoice."""
 
 
 def extract_pdf_text(pdf_bytes: bytes) -> str:
-    """Return the text of every page. Raises ValueError if the file is not a readable PDF."""
-    if not pdf_bytes:
-        raise ValueError("Uploaded file is empty.")
+    """Bound native reader concurrency and execution time on a small instance."""
     try:
-        document = pymupdf.open(stream=pdf_bytes, filetype="pdf")
-    except Exception as exc:
-        raise ValueError(f"Could not read the PDF ({exc}).") from exc
-    try:
-        pages = [(page.get_text("text") or "") for page in document]
-    finally:
-        document.close()
-    return _normalize_text("\n".join(pages))
+        if not _READER_LOCK.acquire(timeout=2):
+            raise ReaderBusyError("The PDF reader is busy. Retry in a moment.")
+        try:
+            process = subprocess.run(
+                [sys.executable, str(_READER)],
+                input=pdf_bytes,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=12,
+                check=True,
+            )
+        finally:
+            _READER_LOCK.release()
+        result = json.loads(process.stdout)
+    except (subprocess.SubprocessError, ValueError) as exc:
+        raise ValueError("Cannot read this PDF. Export a smaller, unlocked text PDF.") from exc
+    if "error" in result:
+        raise ValueError(result["error"])
+    return result["text"]
 
 
 def parse_invoice_pdf(pdf_bytes: bytes) -> InvoiceData:
@@ -83,14 +98,16 @@ def parse_invoice_text(text: str) -> InvoiceData:
     if not cleaned:
         raise ValueError(
             "No extractable text found in the PDF. The file may be scanned or image-only. "
-            "OCR fallback hook: render each page to an image, run an OCR engine such as "
-            "Tesseract, and pass the recognized text back through parse_invoice_text."
+            "Run OCR first or export a PDF with selectable text."
         )
 
-    seller = _labeled_value(cleaned, r"Seller|Supplier|Billed\s+By") or _NOT_STATED
-    buyer = _labeled_value(cleaned, r"Buyer|Customer|Bill\s+To|Billed\s+To") or _NOT_STATED
+    seller = _labeled_value(cleaned, r"Seller|Supplier|Billed\s+By")
+    buyer = _labeled_value(cleaned, r"Buyer|Customer|Bill\s+To|Billed\s+To")
     invoice_number = _invoice_number(cleaned)
     invoice_date = _labeled_date(cleaned, r"Invoice\s+Date|Bill\s+Date|Date\s+of\s+Invoice")
+    acceptance_date = _labeled_date(
+        cleaned, r"Acceptance Date|Deemed Acceptance Date|Date of Acceptance"
+    )
     due_date = _labeled_date(cleaned, r"Due\s+Date|Payment\s+Due|Pay\s+By")
     amount = _amount(cleaned)
     if amount is None:
@@ -101,17 +118,27 @@ def parse_invoice_text(text: str) -> InvoiceData:
     if amount <= 0:
         raise ValueError("Invoice amount must be a positive number.")
 
-    return InvoiceData(
-        seller=seller,
-        buyer=buyer,
-        invoice_number=invoice_number,
-        invoice_date=invoice_date,
-        due_date=due_date,
-        amount=amount,
-        currency=_currency(cleaned),
-        has_written_agreement=_has_written_agreement(cleaned),
-        raw_text_preview=_preview(cleaned),
-    )
+    if not seller or not buyer:
+        raise ValueError("Include labelled supplier and buyer names on separate lines.")
+    if re.search(r"(?i)\b(?:USD|EUR|GBP|JPY|AED)\b|[$€£¥]", cleaned):
+        raise ValueError("Only INR invoices are supported.")
+    currency = _labeled_value(cleaned, "Currency")
+    if currency and currency.upper() not in {"INR", "RS", "₹", "RUPEES"}:
+        raise ValueError("Only INR invoices are supported.")
+    try:
+        return InvoiceData(
+            seller=seller,
+            buyer=buyer,
+            invoice_number=invoice_number,
+            invoice_date=invoice_date,
+            due_date=due_date,
+            acceptance_date=acceptance_date,
+            amount=amount,
+            has_written_agreement=_has_written_agreement(cleaned),
+            raw_text_preview=_preview(cleaned),
+        )
+    except ValidationError as exc:
+        raise ValueError("Check the invoice dates, names, number and INR amount.") from exc
 
 
 def _normalize_text(text: str) -> str:
@@ -122,7 +149,7 @@ def _normalize_text(text: str) -> str:
 
 
 def _labeled_value(text: str, labels: str) -> str | None:
-    match = re.search(rf"(?im)^(?:{labels})\s*[:\-]\s*(.+?)\s*$", text)
+    match = re.search(rf"(?im)^(?:{labels}) *[:\-] *(.+?)\s*$", text)
     if not match:
         return None
     value = match.group(1).strip(" .")
@@ -130,18 +157,25 @@ def _labeled_value(text: str, labels: str) -> str | None:
 
 
 def _invoice_number(text: str) -> str | None:
-    match = re.search(
-        r"(?im)^(?:Invoice\s*(?:Number|No\.?|#)|Inv\.?\s*No\.?)\s*[:\-]\s*([A-Za-z0-9][A-Za-z0-9/\-]*)",
+    matches = re.findall(
+        r"(?im)^(?:Invoice\s*(?:Number|No\.?|#)|Inv\.?\s*No\.?) *[:\-] *([A-Za-z0-9][A-Za-z0-9._/\-]*)",
         text,
     )
-    return match.group(1).strip() if match else None
+    if len(set(matches)) > 1:
+        raise ValueError("Multiple invoice numbers found. Upload one invoice at a time.")
+    return matches[0] if matches else None
 
 
 def _labeled_date(text: str, labels: str) -> date | None:
-    match = re.search(rf"(?im)^(?:{labels})\s*[:\-]\s*([^\n]+?)\s*$", text)
-    if not match:
+    values = re.findall(rf"(?im)^(?:{labels}) *[:-] *(.*)$", text)
+    if not values:
         return None
-    return _parse_date(match.group(1))
+    if len(set(values)) > 1:
+        raise ValueError("Conflicting dates. Check the invoice and payment dates.")
+    parsed = _parse_date(values[0])
+    if parsed is None:
+        raise ValueError("Invalid invoice, acceptance or due date. Use YYYY-MM-DD or DD/MM/YYYY.")
+    return parsed
 
 
 def _parse_date(raw: str) -> date | None:
@@ -155,14 +189,7 @@ def _parse_date(raw: str) -> date | None:
     numeric = re.fullmatch(r"(\d{1,2})[./-](\d{1,2})[./-](\d{4})", value)
     if numeric:
         first, second, year = int(numeric.group(1)), int(numeric.group(2)), int(numeric.group(3))
-        # Indian invoices are day-month-year. If the first number cannot be a day, swap.
-        if first > 12:
-            day, month = first, second
-        elif second > 12:
-            day, month = first, second
-        else:
-            day, month = first, second
-        return _safe_date(year, month, day)
+        return _safe_date(year, second, first)
 
     named = re.fullmatch(r"(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]+)\s+(\d{4})", value)
     if named:
@@ -187,33 +214,20 @@ def _safe_date(year: int, month: int, day: int) -> date | None:
         return None
 
 
-def _parse_amount(raw: str) -> float:
-    cleaned = raw.strip().replace(",", "")
-    return float(cleaned)
-
-
 def _amount(text: str) -> float | None:
-    number = r"([0-9][0-9,]*(?:\.[0-9]{1,2})?)"
-    money = rf"(?:₹|Rs\.?|INR)?\s*{number}"
+    # Never guess a principal from unrelated line items or a partial numeric match.
+    number = r"(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,2}(?:,[0-9]{2})+,[0-9]{3})"
+    money = rf"(?:₹|Rs\.?|INR)? *({number}(?:\.[0-9]{{1,2}})?)(?: */-)?"
+    amounts = set()
     for label in _AMOUNT_LABELS:
-        match = re.search(rf"(?im)^[ \t]*{label}\s*[:\-]\s*{money}\b", text)
-        if match:
-            return _parse_amount(match.group(1))
-
-    found: list[float] = []
-    for match in re.finditer(rf"(?i)(?:₹|Rs\.?|INR)\s*{number}", text):
-        try:
-            found.append(_parse_amount(match.group(1)))
-        except ValueError:
-            continue
-    positive = [value for value in found if value > 0]
-    return max(positive) if positive else None
-
-
-def _currency(text: str) -> str:
-    if re.search(r"\bUSD\b|US\$|\$", text) and not re.search(r"(?i)₹|Rs\.?|\bINR\b", text):
-        return "USD"
-    return "INR"
+        for match in re.finditer(rf"(?im)^{label} *(?::| - ) *(.+)$", text):
+            value = re.fullmatch(money, match.group(1), re.IGNORECASE)
+            if not value:
+                raise ValueError("Check the labelled INR total. Use up to two decimal places.")
+            amounts.add(float(value.group(1).replace(",", "")))
+    if len(amounts) > 1:
+        raise ValueError("Conflicting totals. Use one fully unpaid invoice with a clear INR total.")
+    return next(iter(amounts), None)
 
 
 def _has_written_agreement(text: str) -> bool:
@@ -227,13 +241,7 @@ def _has_written_agreement(text: str) -> bool:
         r"(?i)\bwritten\s+agreement\b\s*[:\-]\s*(yes|true|available|present|executed|signed)\b",
         text,
     )
-    if explicit_yes:
-        return True
-    if re.search(r"(?i)\b(as per|pursuant to|under)\s+(the\s+)?(written\s+)?agreement\b", text):
-        return True
-    if re.search(r"(?i)\b(agreement|contract)\s+dated\b", text):
-        return True
-    return False
+    return bool(explicit_yes)
 
 
 def _preview(text: str) -> str:

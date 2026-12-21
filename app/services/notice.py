@@ -1,10 +1,4 @@
-"""Draft a conciliation notice from figures the caller already supplied.
-
-Nothing in this module recalculates Section 16 interest or picks new rupee
-amounts. The principal, accrued interest, and the three settlement options are
-copied from the request. The only choice made here is which of those three
-options to feature, and how to lay the supplied text out.
-"""
+"""Render a discussion draft after the API verifies the case and offers."""
 
 from __future__ import annotations
 
@@ -12,7 +6,6 @@ import json
 from datetime import date
 
 from app.schemas import (
-    DisputeAnalysisResponse,
     InvoiceData,
     NoticeGenerateRequest,
     NoticeGenerateResponse,
@@ -23,17 +16,11 @@ from app.schemas import (
 DISCLAIMER = (
     "This is a draft conciliation notice and settlement summary. It is not legal advice, "
     "not a demand that creates a new liability, and not an award, order, or decree of a "
-    "Micro and Small Enterprises Facilitation Council, arbitrator, or court. Every figure "
-    "is copied from the invoice, the interest breakdown, and the settlement analysis "
-    "supplied with the request. Interest was not recalculated. A settlement option is a "
-    "discussion proposal only. It binds the parties only if they record an agreement. "
-    "If they do not, the Section 16 claim remains the accrued interest in the supplied "
-    "breakdown."
+    "Micro and Small Enterprises Facilitation Council, arbitrator, or court. "
+    "All figures are estimates based on supplied data. Verify the unpaid balance, "
+    "eligibility, acceptance, applicable bank rates and legal terms before use. "
+    "No reference has been filed and no agreement is created by this draft."
 )
-
-_FAST_TRACK = "fast-track-waiver"
-_STRUCTURED = "structured-installments"
-_MSEFC = "msefc-samadhaan"
 
 
 class UnknownOptionError(ValueError):
@@ -46,7 +33,11 @@ def build_notice(request: NoticeGenerateRequest) -> NoticeGenerateResponse:
     invoice = request.extracted_data
     case_id = invoice.invoice_number or "case-unnumbered"
     subject = _subject(request.recipient_role, invoice, case_id)
-    selection_note = _selection_note(selected, request.analysis, explicit)
+    selection_note = (
+        "Selected by the user."
+        if explicit
+        else "No option selected. Showing the most even interest split, using display order for ties."
+    )
     packet = _packet(request, selected, case_id, subject, selection_note)
     body = _render(packet, request.format)
     return NoticeGenerateResponse(
@@ -65,7 +56,7 @@ def build_notice(request: NoticeGenerateRequest) -> NoticeGenerateResponse:
 def _select_option(request: NoticeGenerateRequest) -> tuple[SettlementOption, bool]:
     options = request.analysis.settlement_options
     if request.selected_option_id is None:
-        return _highest_fit(options, request.analysis), False
+        return max(options, key=lambda option: option.fairness_score), False
 
     wanted = request.selected_option_id
     if wanted.strip() == "":
@@ -82,74 +73,12 @@ def _unknown_message(wanted: str, options: list[SettlementOption]) -> str:
     return f"Unknown selected_option_id '{shown}'. Valid ids: {valid}."
 
 
-def _highest_fit(
-    options: list[SettlementOption],
-    analysis: DisputeAnalysisResponse,
-) -> SettlementOption:
-    ranked = sorted(
-        enumerate(options),
-        key=lambda pair: (_fit(pair[1], analysis), -pair[0]),
-        reverse=True,
-    )
-    return ranked[0][1]
-
-
-def _fit(option: SettlementOption, analysis: DisputeAnalysisResponse) -> int:
-    """Rank a supplied option. Higher is a closer fit. No rupee amount is computed.
-
-    fast-track-waiver: fairness score, plus 20 when risk is low and 5 when medium.
-    structured-installments: 100 minus the distance from a fairness score of 60,
-    plus 10 when risk is medium.
-    msefc-samadhaan: 100 minus the fairness score, plus 25 when risk is high and
-    8 when risk is medium.
-    Any other id scores 0 and is used only when it is the sole option.
-    """
-    score = analysis.fairness_score
-    risk = analysis.risk_level
-    if option.id == _FAST_TRACK:
-        bonus = {"low": 20, "medium": 5, "high": 0}[risk]
-        return score + bonus
-    if option.id == _STRUCTURED:
-        bonus = 10 if risk == "medium" else 0
-        return 100 - abs(score - 60) + bonus
-    if option.id == _MSEFC:
-        bonus = {"low": 0, "medium": 8, "high": 25}[risk]
-        return (100 - score) + bonus
-    return 0
-
-
-def _selection_note(
-    selected: SettlementOption,
-    analysis: DisputeAnalysisResponse,
-    explicit: bool,
-) -> str:
-    ranking = "; ".join(
-        f"{option.id}={_fit(option, analysis)}" for option in analysis.settlement_options
-    )
-    default = _highest_fit(analysis.settlement_options, analysis)
-    if explicit:
-        return (
-            f"The request selected {selected.id}. "
-            f"Highest fit for fairness score {analysis.fairness_score}/100 and risk "
-            f"{analysis.risk_level} would be {default.id} ({ranking}). "
-            "Fit only ranks the three supplied options. It does not change any amount."
-        )
-    return (
-        f"No selected_option_id was supplied. Highest fit for fairness score "
-        f"{analysis.fairness_score}/100 and risk {analysis.risk_level} is {selected.id} "
-        f"({ranking}). Fit only ranks the three supplied options. It does not change any amount."
-    )
-
-
 def _subject(role: str, invoice: InvoiceData, case_id: str) -> str:
     if role == "seller":
-        return (
-            f"Settlement summary for the supplier file — {case_id} — {invoice.seller}"
-        )
+        return f"Draft conciliation proposal to the supplier — {case_id} — {invoice.seller}"
     if role == "msefc":
         return (
-            f"Draft MSEFC conciliation reference — {case_id} — "
-            f"{invoice.seller} and {invoice.buyer}"
+            f"Draft MSEFC conciliation reference — {case_id} — {invoice.seller} and {invoice.buyer}"
         )
     return (
         f"Conciliation notice under the MSMED Act, 2006 — {case_id} — "
@@ -174,6 +103,11 @@ def _packet(
         "invoice_number": invoice.invoice_number,
         "recipient_role": request.recipient_role,
         "addressee": _addressee(request.recipient_role, invoice),
+        "request": (
+            "Please review the invoice, delivery records and proposed terms. Confirm the unpaid amount "
+            "or identify disputed items in writing and propose a date for conciliation. "
+            "If conciliation fails, the Council may arbitrate or refer the dispute for arbitration."
+        ),
         "statute": (
             "Draft prepared under Sections 15, 16, and 18 of the Micro, Small and "
             "Medium Enterprises Development Act, 2006. Section 15 is the payment date. "
@@ -194,6 +128,8 @@ def _packet(
         },
         "interest_breakdown": {
             "principal": _money(breakdown.principal, currency),
+            "payment_deadline": breakdown.payment_deadline.isoformat(),
+            "as_of": breakdown.as_of.isoformat(),
             "days_overdue": breakdown.days_overdue,
             "annual_interest_rate_percent": breakdown.annual_interest_rate_percent,
             "accrued_interest": _money(breakdown.accrued_interest, currency),
@@ -201,7 +137,7 @@ def _packet(
             "rule_applied": breakdown.rule_applied,
         },
         "analysis": {
-            "fairness_score": analysis.fairness_score,
+            "fairness_score": selected.fairness_score,
             "risk_level": analysis.risk_level,
             "summary": analysis.summary,
             "analysis_disclaimer": analysis.disclaimer,
@@ -228,6 +164,8 @@ def _option_fields(option: SettlementOption, currency: str) -> dict:
         "total_payable": _money(option.total_payable, currency),
         "installment_count": option.installment_count,
         "estimated_timeline_days": option.estimated_timeline_days,
+        "schedule": option.schedule,
+        "fairness_score": option.fairness_score,
         "rationale": option.rationale,
     }
 
@@ -238,10 +176,7 @@ def _rule_fields(rule: RuleSnippet) -> dict:
 
 def _addressee(role: str, invoice: InvoiceData) -> str:
     if role == "seller":
-        return (
-            f"Prepared for the supplier's own file. Supplier: {invoice.seller}. "
-            f"Buyer named in the invoice: {invoice.buyer}."
-        )
+        return f"To the supplier, {invoice.seller}, regarding payment by {invoice.buyer}. "
     if role == "msefc":
         return (
             "Prepared as a draft reference summary for the Micro and Small Enterprises "
@@ -276,6 +211,8 @@ def _render_markdown(packet: dict) -> str:
         "",
         packet["statute"],
         "",
+        packet["request"],
+        "",
         "## Case",
         "",
         f"- Case id: {packet['case_id']}",
@@ -291,7 +228,7 @@ def _render_markdown(packet: dict) -> str:
         f"- Invoice amount: {invoice['amount']}",
         f"- Written agreement on record: {'yes' if invoice['has_written_agreement'] else 'no'}",
         "",
-        "## Section 16 interest breakdown (copied, not recalculated)",
+        "## Section 16 interest estimate",
         "",
         f"- Principal: {interest['principal']}",
         f"- Days overdue: {interest['days_overdue']}",
@@ -303,10 +240,10 @@ def _render_markdown(packet: dict) -> str:
         "",
         interest["rule_applied"],
         "",
-        "## Settlement analysis (copied)",
+        "## Settlement analysis",
         "",
-        f"- Fairness score: {analysis['fairness_score']}/100",
-        f"- Risk level: {analysis['risk_level']}",
+        f"- Selected interest balance score: {analysis['fairness_score']}/100",
+        f"- Delay band: {analysis['risk_level']}",
         "",
         analysis["summary"],
         "",
@@ -353,11 +290,6 @@ def _render_markdown(packet: dict) -> str:
 
 
 def _option_lines(option: dict) -> list[str]:
-    schedule = (
-        "Single payment."
-        if option["installment_count"] == 1
-        else f"{option['installment_count']} instalments."
-    )
     return [
         f"### {option['title']}",
         "",
@@ -366,8 +298,8 @@ def _option_lines(option: dict) -> list[str]:
         f"- Principal payable: {option['principal_payable']}",
         f"- Interest payable: {option['interest_payable']}",
         f"- Total payable: {option['total_payable']}",
-        f"- Instalments: {schedule}",
-        f"- Estimated timeline: {option['estimated_timeline_days']} days",
+        f"- Schedule: {option['schedule']}",
+        f"- Interest balance score: {option['fairness_score']}/100",
         "",
         option["rationale"],
     ]

@@ -4,11 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>MSME ODR — conciliation draft</title>
-  <link
-    href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css"
-    rel="stylesheet"
-  >
-  <link rel="stylesheet" href="styles.css">
+  <link rel="icon" href="/ui/icon.svg">
+  <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
   <header class="site-header no-print">
@@ -26,22 +23,28 @@
     <section class="step-card no-print" aria-labelledby="step-upload">
       <div class="step-kicker">Step 1</div>
       <h2 id="step-upload" class="h4">Invoice</h2>
-      <form id="upload-form" class="row g-3 align-items-end">
+      <p class="hint">Use one fully unpaid INR invoice with selectable text, up to 5 MiB and 20 pages. Verify the figures before drafting.</p>
+      <p id="startup-warning" role="alert">Waiting for the application script. If this persists, enable JavaScript and refresh.</p>
+      <form id="upload-form" method="post" action="/upload-case" enctype="multipart/form-data" class="row g-3 align-items-end">
         <div class="col-12 col-lg-7">
           <label class="form-label" for="invoice-file">PDF invoice</label>
           <input class="form-control" id="invoice-file" name="file" type="file" accept="application/pdf,.pdf" required>
+          <label class="form-label mt-2" for="acceptance-date">Acceptance or deemed acceptance date (optional)</label>
+          <input class="form-control" type="date" id="acceptance-date">
+          <span class="hint">Overrides the PDF. Otherwise we use the labelled acceptance date or estimate from the invoice date.</span>
         </div>
         <div class="col-12 col-lg-5">
           <div class="form-check mb-2">
             <input class="form-check-input" id="written-agreement" type="checkbox">
             <label class="form-check-label" for="written-agreement">Written agreement on record, even if the PDF does not say so</label>
           </div>
-          <button class="btn btn-ink" id="upload-btn" type="submit">
+          <button class="btn btn-ink" id="upload-btn" type="submit" disabled>
             <span class="spinner-border spinner-border-sm me-1 d-none" id="upload-spin" aria-hidden="true"></span>
             <span id="upload-label">Read invoice</span>
           </button>
         </div>
       </form>
+      <p id="case-status" role="status"></p>
       <p class="form-error mt-3 d-none" id="upload-error" role="alert"></p>
       <div class="d-none mt-4" id="upload-result">
         <div class="row g-3">
@@ -64,15 +67,15 @@
       <form id="analyze-form" class="row g-3">
         <div class="col-12 col-md-6">
           <label class="form-label" for="buyer-stance">Buyer stance <span class="optional">optional</span></label>
-          <textarea class="form-control" id="buyer-stance" rows="2" placeholder="What the buyer has said, if anything"></textarea>
+          <textarea class="form-control" id="buyer-stance" maxlength="2000" rows="2" placeholder="What the buyer has said, if anything"></textarea>
         </div>
         <div class="col-12 col-md-6">
           <label class="form-label" for="seller-stance">Supplier stance <span class="optional">optional</span></label>
-          <textarea class="form-control" id="seller-stance" rows="2" placeholder="What the supplier has said, if anything"></textarea>
+          <textarea class="form-control" id="seller-stance" maxlength="2000" rows="2" placeholder="What the supplier has said, if anything"></textarea>
         </div>
         <div class="col-6 col-md-3">
           <label class="form-label" for="installments">Instalments</label>
-          <input class="form-control" id="installments" type="number" min="1" max="12" step="1" value="3" required>
+          <input class="form-control" id="installments" type="number" min="1" max="24" step="1" value="3" required>
         </div>
         <div class="col-12 col-md-9 d-flex align-items-end">
           <button class="btn btn-ink" id="analyze-btn" type="submit" disabled>
@@ -81,10 +84,11 @@
           </button>
         </div>
       </form>
-      <p class="hint mb-0 mt-2">The API accepts 1–24 instalments. This demo sends 1–12. Empty stance fields are omitted.</p>
+      <p class="hint mb-0 mt-2">Choose 1–24 instalments. Stance notes stay in this tab and are excluded from notices. The score measures how evenly each proposal splits the estimated interest.</p>
       <p class="form-error mt-3 d-none" id="analyze-error" role="alert"></p>
       <div class="d-none mt-4" id="analysis-result">
         <div class="d-flex flex-wrap align-items-center gap-3 mb-3">
+          <span id="score-label">Best interest split</span>
           <p class="score mb-0"><span id="fairness-score"></span><span class="score-suffix">/100</span></p>
           <span class="badge rounded-pill" id="risk-badge"></span>
         </div>
@@ -102,7 +106,7 @@
             <label class="form-label" for="recipient-role">Recipient</label>
             <select class="form-select" id="recipient-role">
               <option value="buyer" selected>Buyer</option>
-              <option value="seller">Supplier file</option>
+              <option value="seller">Supplier</option>
               <option value="msefc">MSEFC</option>
             </select>
           </div>
@@ -152,6 +156,6 @@
     </div>
   </footer>
 
-  <script src="app.js"></script>
+  <script src="/app.js"></script>
 </body>
 </html>

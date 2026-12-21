@@ -1,16 +1,19 @@
 """FastAPI entrypoint for the MSME Online Dispute Resolution MVP."""
 
-from __future__ import annotations
-
 import os
+from datetime import date
 from pathlib import Path
+from typing import Annotated
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.schemas import (
+    CaseInput,
     CaseUploadResponse,
     DisputeAnalysisResponse,
     DisputeAnalyzeRequest,
@@ -19,51 +22,77 @@ from app.schemas import (
 )
 from app.services.interest import calculate_interest
 from app.services.notice import UnknownOptionError, build_notice
-from app.services.parser import parse_invoice_pdf
+from app.services.parser import ReaderBusyError, parse_invoice_pdf
 from app.services.rag import retrieve_rules
 from app.services.settlement import analyze_settlement
 
 app = FastAPI(
     title="MSME Online Dispute Resolution API",
-    version="0.3.0",
-    description=(
-        "Parse a supplier invoice PDF, estimate MSMED Act Section 16 interest, "
-        "propose three deterministic settlement options, and draft a conciliation "
-        "notice from those supplied figures."
-    ),
+    version="0.4.0",
+    description="Estimate delayed payment interest, compare offers and draft a conciliation notice.",
 )
 
 _FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+MAX_FILE = 5 * 1024 * 1024
 
 
-def _allowed_origins() -> list[str]:
-    """Read ALLOWED_ORIGINS. `*` (the default) allows any browser origin.
+class BodyLimit:
+    """Bound streamed requests before multipart spooling or JSON decoding."""
 
-    The API does not use cookies, so credentialed CORS is left off. Browsers
-    reject Access-Control-Allow-Origin: * together with credentials.
-    """
-    raw = os.getenv("ALLOWED_ORIGINS", "*").strip()
-    if not raw or raw == "*":
-        return ["*"]
-    origins = [part.strip() for part in raw.split(",") if part.strip()]
-    if not origins or "*" in origins:
-        return ["*"]
-    return origins
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send):
+        if scope["type"] != "http" or scope["method"] != "POST":
+            return await self.app(scope, receive, send)
+        remaining = MAX_FILE + 65536 if scope["path"] == "/upload-case" else 256 * 1024
+
+        async def limited() -> Message:
+            nonlocal remaining
+            message = await receive()
+            remaining -= len(message.get("body", b""))
+            if remaining < 0:
+                raise HTTPException(413, "Request too large. Upload a single PDF up to 5 MiB.")
+            return message
+
+        await self.app(scope, limited, send)
 
 
+app.add_middleware(BodyLimit)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=_allowed_origins(),
-    allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=[
+        item.strip().rstrip("/")
+        for item in os.getenv("ALLOWED_ORIGINS", "").split(",")
+        if item.strip()
+    ],
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type"],
 )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+    # Never echo invoice bytes, raw JSON fields or parser internals back to the browser.
+    return JSONResponse(
+        status_code=422,
+        content={
+            "detail": [{"loc": item["loc"], "msg": item["msg"]} for item in exc.errors()[:10]]
+        },
+    )
+
+
+@app.exception_handler(Exception)
+async def server_error(request: Request, exc: Exception) -> JSONResponse:
+    return JSONResponse(
+        status_code=500, content={"detail": "Unable to process this request. Please retry."}
+    )
 
 
 @app.get("/")
 def root() -> dict[str, str]:
     return {
-        "name": "MSME Online Dispute Resolution API",
+        "name": app.title,
         "status": "ok",
         "version": app.version,
         "health": "/health",
@@ -73,79 +102,118 @@ def root() -> dict[str, str]:
 
 
 @app.get("/health")
-def health() -> dict[str, str]:
+async def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.post("/upload-case", response_model=CaseUploadResponse)
-async def upload_case(
-    file: UploadFile = File(...),
-    has_written_agreement: bool = Query(
-        False,
-        description=(
-            "Set true when the supplier has a written payment agreement, including "
-            "when the PDF does not say so. When left false, a written-agreement "
-            "mention extracted from the PDF is kept."
-        ),
-    ),
+@app.post("/upload-case")
+def upload_case(
+    file: Annotated[UploadFile, File()],
+    has_written_agreement: Annotated[
+        bool, Query(description="Confirm written terms even if omitted from the PDF.")
+    ] = False,
+    acceptance_date: Annotated[
+        date | None, Query(description="Verified acceptance or deemed acceptance date.")
+    ] = None,
 ) -> CaseUploadResponse:
     filename = file.filename or ""
     if not filename.lower().endswith(".pdf"):
-        raise HTTPException(status_code=400, detail="Upload a PDF invoice.")
-
-    pdf_bytes = await file.read()
-    if not pdf_bytes:
-        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
-    if not pdf_bytes.startswith(b"%PDF"):
-        raise HTTPException(status_code=400, detail="File is not a PDF.")
-
+        raise HTTPException(400, "Upload a PDF invoice.")
+    if file.size is not None and file.size > MAX_FILE:
+        raise HTTPException(413, "Upload a single PDF up to 5 MiB.")
+    content = file.file.read(MAX_FILE + 1)
+    if len(content) > MAX_FILE:
+        raise HTTPException(413, "Upload a single PDF up to 5 MiB.")
+    if not content or not content.startswith(b"%PDF-"):
+        raise HTTPException(400, "File is empty or is not a PDF.")
+    if acceptance_date and not 2006 <= acceptance_date.year <= 9998:
+        raise HTTPException(422, "Check the acceptance date.")
     try:
-        extracted = parse_invoice_pdf(pdf_bytes)
+        invoice = parse_invoice_pdf(content)
+        if has_written_agreement:
+            invoice.has_written_agreement = True
+        if acceptance_date:
+            invoice.acceptance_date = acceptance_date
+        breakdown = calculate_interest(invoice)
+    except ReaderBusyError as exc:
+        raise HTTPException(503, str(exc)) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-    if has_written_agreement:
-        extracted.has_written_agreement = True
-
-    breakdown = calculate_interest(extracted)
-    agreement = "yes" if extracted.has_written_agreement else "no"
-    dispute_query = (
-        "MSMED Act section 15 section 16 overdue payment compound interest "
-        "monthly rests three times RBI bank rate 45 day cap 15 day appointed day "
-        f"written agreement {agreement} days overdue {breakdown.days_overdue} "
-        f"amount {extracted.amount:.2f} {extracted.currency} "
-        "MSEFC Samadhaan recovery documentation invoice purchase order "
-        "delivery challan written agreement"
-    )
-    rules = retrieve_rules(dispute_query, top_k=3)
+        raise HTTPException(422, str(exc)) from exc
     return CaseUploadResponse(
         filename=filename,
-        extracted_data=extracted,
+        extracted_data=invoice,
         interest_breakdown=breakdown,
-        relevant_rules=rules,
+        relevant_rules=retrieve_rules(
+            "Section 15 payment deadline Section 16 interest Section 18 conciliation"
+        ),
     )
 
 
-@app.post("/analyze-dispute", response_model=DisputeAnalysisResponse)
+def _verify_case(payload: CaseInput) -> None:
+    try:
+        expected = calculate_interest(payload.extracted_data, payload.interest_breakdown.as_of)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if expected != payload.interest_breakdown:
+        raise HTTPException(422, "Inconsistent interest breakdown. Read the invoice again.")
+
+
+@app.post("/analyze-dispute")
 def analyze_dispute(payload: DisputeAnalyzeRequest) -> DisputeAnalysisResponse:
-    return analyze_settlement(payload)
+    _verify_case(payload)
+    try:
+        return analyze_settlement(payload)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
-@app.post("/generate-notice", response_model=NoticeGenerateResponse)
+@app.post("/generate-notice")
 def generate_notice(payload: NoticeGenerateRequest) -> NoticeGenerateResponse:
+    structured = next(
+        (
+            option
+            for option in payload.analysis.settlement_options
+            if option.id == "structured-installments"
+        ),
+        None,
+    )
+    if structured is None:
+        raise HTTPException(422, "Missing structured option. Compare options again.")
+    expected = analyze_dispute(
+        DisputeAnalyzeRequest(
+            extracted_data=payload.extracted_data,
+            interest_breakdown=payload.interest_breakdown,
+            installments=structured.installment_count,
+        )
+    )
+    if payload.analysis != expected:
+        raise HTTPException(422, "Inconsistent settlement analysis. Compare options again.")
     try:
         return build_notice(payload)
     except UnknownOptionError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.get("/app.js", include_in_schema=False)
+def script() -> FileResponse:
+    return FileResponse(_FRONTEND_DIR / "app.js", media_type="text/javascript")
+
+
+@app.get("/styles.css", include_in_schema=False)
+def styles() -> FileResponse:
+    return FileResponse(_FRONTEND_DIR / "styles.css", media_type="text/css")
 
 
 @app.get("/ui", include_in_schema=False)
+@app.get("/ui/", include_in_schema=False)
 def ui_page() -> FileResponse:
-    return FileResponse(_FRONTEND_DIR / "index.html")
+    return FileResponse(
+        _FRONTEND_DIR / "index.html",
+        headers={
+            "Content-Security-Policy": "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+            "Cache-Control": "no-cache",
+        },
+    )
 
 
-app.mount(
-    "/ui",
-    StaticFiles(directory=_FRONTEND_DIR, html=True),
-    name="ui",
-)
+app.mount("/ui", StaticFiles(directory=_FRONTEND_DIR), name="ui")

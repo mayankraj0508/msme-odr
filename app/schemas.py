@@ -1,66 +1,94 @@
 """Request and response models for the MSME ODR API."""
 
 from datetime import date
-from typing import Literal
+from decimal import Decimal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
-class InvoiceData(BaseModel):
-    seller: str
-    buyer: str
-    invoice_number: str | None = None
-    invoice_date: date | None = None
-    due_date: date | None = None
-    amount: float
-    currency: str = "INR"
+class Model(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+
+# Keep date arithmetic and the JSON number round trip within supported bounds.
+CaseDate = Annotated[date, Field(ge=date(2006, 1, 1), le=date(9998, 12, 31))]
+Name = Annotated[str, Field(min_length=1, max_length=200, pattern=r"^[^\x00-\x1f<>\[\]{}*\x60]+$")]
+
+
+class InvoiceData(Model):
+    seller: Name
+    buyer: Name
+    invoice_number: Name | None = None
+    invoice_date: CaseDate | None = None
+    acceptance_date: CaseDate | None = None
+    due_date: CaseDate | None = None
+    amount: float = Field(gt=0, lt=10**13)
+    currency: Literal["INR"] = "INR"
     has_written_agreement: bool = False
-    raw_text_preview: str
+    raw_text_preview: str = Field(default="", max_length=503)
+
+    @field_validator("amount")
+    @classmethod
+    def check_paise(cls, value: float) -> float:
+        if Decimal(str(value)).as_tuple().exponent < -2:
+            raise ValueError("Amount must be in whole paise.")
+        return value
 
 
-class InterestBreakdown(BaseModel):
-    principal: float
-    days_overdue: int
-    annual_interest_rate_percent: float
-    accrued_interest: float
-    total_payable: float
+class InterestBreakdown(Model):
+    principal: float = Field(gt=0)
+    payment_deadline: date
+    as_of: CaseDate
+    days_overdue: int = Field(ge=0)
+    full_months: int = Field(ge=0)
+    remaining_days: int = Field(ge=0)
+    period_days: int | None
+    annual_interest_rate_percent: float = Field(gt=0)
+    accrued_interest: float = Field(ge=0)
+    total_payable: float = Field(gt=0)
     rule_applied: str
 
 
-class RuleSnippet(BaseModel):
+class RuleSnippet(Model):
     title: str
     content: str
     score: float = Field(description="TF-IDF cosine similarity against the dispute query.")
 
 
-class CaseUploadResponse(BaseModel):
+class CaseUploadResponse(Model):
     filename: str
     extracted_data: InvoiceData
     interest_breakdown: InterestBreakdown
     relevant_rules: list[RuleSnippet]
 
 
-class DisputeAnalyzeRequest(BaseModel):
+class CaseInput(Model):
     extracted_data: InvoiceData
     interest_breakdown: InterestBreakdown
-    buyer_stance: str | None = None
-    seller_stance: str | None = None
-    installments: int = Field(default=3, ge=1, le=24)
 
 
-class SettlementOption(BaseModel):
+class DisputeAnalyzeRequest(CaseInput):
+    buyer_stance: str | None = Field(default=None, max_length=2000)
+    seller_stance: str | None = Field(default=None, max_length=2000)
+    installments: int = Field(default=3, ge=1, le=24, strict=True)
+
+
+class SettlementOption(Model):
     id: str
     title: str
     strategy: str
     principal_payable: float
     interest_payable: float
     total_payable: float
-    installment_count: int
+    installment_count: int = Field(ge=1, le=24)
     estimated_timeline_days: int
+    schedule: str
+    fairness_score: int = Field(ge=0, le=100)
     rationale: str
 
 
-class DisputeAnalysisResponse(BaseModel):
+class DisputeAnalysisResponse(Model):
     fairness_score: int = Field(ge=0, le=100)
     risk_level: Literal["low", "medium", "high"]
     summary: str
@@ -69,16 +97,14 @@ class DisputeAnalysisResponse(BaseModel):
     disclaimer: str
 
 
-class NoticeGenerateRequest(BaseModel):
-    extracted_data: InvoiceData
-    interest_breakdown: InterestBreakdown
+class NoticeGenerateRequest(CaseInput):
     analysis: DisputeAnalysisResponse
     selected_option_id: str | None = None
     format: Literal["markdown", "text", "json"] = "markdown"
     recipient_role: Literal["buyer", "seller", "msefc"] = "buyer"
 
 
-class NoticeGenerateResponse(BaseModel):
+class NoticeGenerateResponse(Model):
     case_id: str
     invoice_number: str | None = None
     selected_option_id: str
