@@ -1,7 +1,7 @@
 /**
  * API origin.
- * Leave this empty to call the same host that served the page (the /ui mount).
- * A page opened from disk falls back to http://127.0.0.1:8000.
+ * Leave this empty when FastAPI serves the page: calls use window.location.origin.
+ * A page opened as file:// falls back to http://127.0.0.1:8000.
  * Set a full origin, with no trailing slash, to call another server.
  */
 const API_BASE_URL = "";
@@ -17,10 +17,10 @@ function apiBase() {
   if (API_BASE_URL) {
     return API_BASE_URL.replace(/\/$/, "");
   }
-  if (location.protocol === "http:" || location.protocol === "https:") {
-    return location.origin;
+  if (window.location.protocol === "file:") {
+    return "http://127.0.0.1:8000";
   }
-  return "http://127.0.0.1:8000";
+  return window.location.origin;
 }
 
 function money(amount, currency) {

@@ -30,7 +30,7 @@ On macOS or Linux, activate with `source .venv/bin/activate`.
 - Health: `GET http://127.0.0.1:8000/health`
 - Interactive docs: `http://127.0.0.1:8000/docs`
 
-The UI is static HTML, CSS, and JavaScript served by the same process. Bootstrap 5 loads from a CDN in the browser. `API_BASE_URL` at the top of `frontend/app.js` is empty by default, so the page calls the host that served it. Set it to `http://127.0.0.1:8000` only when the page is opened from another origin. A `file://` page falls back to that address.
+The UI is static HTML, CSS, and JavaScript served by the same process. Bootstrap 5 loads from a CDN in the browser. `API_BASE_URL` at the top of `frontend/app.js` is empty by default, so a page served by FastAPI calls `window.location.origin`. A `file://` page falls back to `http://127.0.0.1:8000`. Set `API_BASE_URL` to a full origin, with no trailing slash, only when the page must call a different server.
 
 Check the API without a listening server:
 
@@ -60,6 +60,26 @@ uvicorn app.main:app --host 0.0.0.0 --port $PORT
 On a host that sets `PORT` in the environment, that command binds the public port. Open `/` for the status JSON and `/ui` for the demo. Set `ALLOWED_ORIGINS` to the real site origin before a public launch. Leave `*` only for a local or open demo.
 
 `requirements.txt` is the server install: FastAPI, Uvicorn, multipart uploads, PyMuPDF, Pydantic, and python-dotenv, plus HTTPX for the TestClient checks. Regenerating `sample_overdue_invoice.pdf` is optional and needs a separate `pip install reportlab` before `python scripts/generate_sample_invoice.py`. The committed PDF is enough for the demo.
+
+## Deploy to Render
+
+`render.yaml` is a Render Blueprint for one Python web service. Connect the repo in the Render dashboard and apply the blueprint (or create a web service with the same commands).
+
+- Build: `pip install -r requirements.txt`
+- Start: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
+- Health check: `/health`
+- `ALLOWED_ORIGINS` defaults to `*` for the demo. Set it to the real site origin before a locked-down launch.
+
+`Procfile` repeats that start command for hosts that read a Procfile.
+
+After the service is live, these paths are on the Render URL:
+
+| Path | What it is |
+| --- | --- |
+| `/` | API status JSON |
+| `/ui` | Demo UI |
+| `/docs` | Interactive API docs |
+| `/health` | Health check (`{"status":"ok"}`) |
 
 ## Sample invoice
 
