@@ -30,7 +30,7 @@ from app.services.settlement import analyze_settlement
 
 app = FastAPI(
     title="MSME Online Dispute Resolution API",
-    version="0.5.0",
+    version="0.5.1",
     description="Estimate delayed payment interest, compare offers and draft a conciliation notice.",
 )
 
@@ -60,14 +60,17 @@ class BodyLimit:
         await self.app(scope, limited, send)
 
 
+def _allowed_origins() -> list[str]:
+    """Include the service URL on Render even for services created without a Blueprint."""
+    origins = os.getenv("ALLOWED_ORIGINS", "").split(",")
+    origins.append(os.getenv("RENDER_EXTERNAL_URL", ""))
+    return sorted({url.strip().rstrip("/") for url in origins if url.strip()})
+
+
 app.add_middleware(BodyLimit)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        item.strip().rstrip("/")
-        for item in os.getenv("ALLOWED_ORIGINS", "").split(",")
-        if item.strip()
-    ],
+    allow_origins=_allowed_origins(),
     allow_methods=["GET", "POST"],
     allow_headers=["Content-Type"],
 )

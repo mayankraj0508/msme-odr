@@ -12,7 +12,7 @@ if str(ROOT) not in sys.path:
 
 from fastapi.testclient import TestClient
 
-from app.main import app
+from app.main import _allowed_origins, app
 
 client = TestClient(app)
 
@@ -35,7 +35,11 @@ def test_root_health_cors_and_ui() -> None:
         assert "Draft notice" in page.text
         assert 'method="post"' in page.text and 'enctype="multipart/form-data"' in page.text
         links = re.findall(r'<(?:script|link) [^>]*?(?:src|href)="([^"]+)"', page.text)
-        assert sorted(urljoin(path, link) for link in links) == ["/app.js", "/styles.css", "/ui/icon.svg"]
+        assert sorted(urljoin(path, link) for link in links) == [
+            "/app.js",
+            "/styles.css",
+            "/ui/icon.svg",
+        ]
     assert client.get("/ui/icon.svg").headers["content-type"] == "image/svg+xml"
     for path, mime, marker in (
         ("/app.js", "javascript", "window.location.origin"),
@@ -50,6 +54,8 @@ def test_root_health_cors_and_ui() -> None:
     allowed = [
         o.strip().rstrip("/") for o in os.getenv("ALLOWED_ORIGINS", "").split(",") if o.strip()
     ]
+    if os.getenv("RENDER_EXTERNAL_URL"):
+        allowed.append(os.environ["RENDER_EXTERNAL_URL"].strip().rstrip("/"))
     for origin in ["https://demo.example", *(o for o in allowed if o != "*")]:
         preflight = client.options(
             "/generate-notice",
@@ -63,6 +69,16 @@ def test_root_health_cors_and_ui() -> None:
         assert preflight.status_code == (200 if expected else 400)
         assert preflight.headers.get("access-control-allow-origin") == expected
         assert "access-control-allow-credentials" not in preflight.headers
+
+
+def test_render_url_without_blueprint(monkeypatch):
+    monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://msme-odr.onrender.com/")
+    monkeypatch.delenv("ALLOWED_ORIGINS", raising=False)
+    assert _allowed_origins() == ["https://msme-odr.onrender.com"]
+    monkeypatch.setenv(
+        "ALLOWED_ORIGINS", " https://custom.example/, https://msme-odr.onrender.com "
+    )
+    assert _allowed_origins() == ["https://custom.example", "https://msme-odr.onrender.com"]
 
 
 def test_render_start_command():

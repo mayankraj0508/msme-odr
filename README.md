@@ -99,7 +99,7 @@ ruff check app scripts tests
 node --check frontend/app.js
 ```
 
-Expect 114 passing tests, two PASS lines, no Ruff findings and no Node output. With a server running, check real Chromium at desktop and mobile widths.
+Expect 115 passing tests, two PASS lines, no Ruff findings and no Node output. With a server running, check real Chromium at desktop and mobile widths.
 
 ```sh
 python -m pip install playwright
@@ -113,8 +113,8 @@ Alternatively set `CHROMIUM_PATH` to an installed Chromium executable. Expect PA
 
 1. Connect `mayankraj0508/msme-odr` branch `main` at the repository root. Apply `render.yaml` or confirm the existing service has equivalent settings. Verify the deployed commit in the Render dashboard. An existing manual service may ignore Blueprint changes.
 2. Build with `pip install -r requirements.txt` on Python 3.12.14. Start with `uvicorn app.main:app --host 0.0.0.0 --port $PORT`. The Procfile uses the same command. Set the health path to `/health`.
-3. Set `RBI_BANK_RATE_PERCENT` to a verified value before relying on estimates. Leave `ALLOWED_ORIGINS` empty for same-origin use or supply comma-separated exact browser origins. The Blueprint lists `https://msme-odr.onrender.com`. Avoid wildcard access. Local overrides can go in an untracked `.env` file.
-4. After a successful build and deploy, run the checks below. Expect HTTP 200 throughout, JS and CSS media types, version 0.5.0 and both browser PASS lines. Allow for a cold start.
+3. Set `RBI_BANK_RATE_PERCENT` to a verified value before relying on estimates. Leave `ALLOWED_ORIGINS` empty for same-origin use or supply comma-separated exact browser origins. Render’s RENDER_EXTERNAL_URL is always included when set. The Blueprint lists `https://msme-odr.onrender.com`. Avoid wildcard access. Local overrides can go in an untracked `.env` file.
+4. After a successful build and deploy, run the checks below. Expect HTTP 200 throughout, JS and CSS media types, version 0.5.1 and both browser PASS lines. Allow for a cold start.
 
 ```sh
 base=https://msme-odr.onrender.com
