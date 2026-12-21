@@ -13,6 +13,12 @@ from app.schemas import (
     SettlementOption,
 )
 
+LANGUAGE = {
+    "draft": "English discussion draft. Statutory references are summaries, not official quotations.",
+    "hi_summary": "यह अंग्रेज़ी मसौदे का संक्षिप्त सार है। यह कानूनी सलाह या परिषद का निर्णय नहीं है।",
+    "registry": "Offline syntax checks only. No government registry was queried.",
+}
+
 DISCLAIMER = (
     "This is a draft conciliation notice and settlement summary. It is not legal advice, "
     "not a demand that creates a new liability, and not an award, order, or decree of a "
@@ -47,6 +53,7 @@ def build_notice(request: NoticeGenerateRequest) -> NoticeGenerateResponse:
         recipient_role=request.recipient_role,
         format=request.format,
         subject=subject,
+        language=packet["language"],
         body=body,
         cited_rules=list(request.analysis.cited_rules),
         disclaimer=DISCLAIMER,
@@ -106,8 +113,17 @@ def _packet(
     )
     if not breakdown.days_overdue:
         request_text = "The payment deadline has not passed. This is a preview only. No overdue payment is claimed."
+    language = {
+        **LANGUAGE,
+        "hi_case": (
+            f"आपूर्तिकर्ता {invoice.seller}। खरीदार {invoice.buyer}। "
+            f"प्रस्तावित राशि {_money(selected.total_payable, currency)}।"
+        ),
+    }
     return {
         "subject": subject,
+        "language": language,
+        "calculation_audit": breakdown.model_dump(mode="json"),
         "case_id": case_id,
         "invoice_number": invoice.invoice_number,
         "recipient_role": request.recipient_role,
@@ -208,6 +224,7 @@ def _render_markdown(packet: dict) -> str:
     invoice = packet["invoice"]
     interest = packet["interest_breakdown"]
     analysis = packet["analysis"]
+    audit = packet["calculation_audit"]
     selected = packet["selected_option"]
     lines = [
         f"# {packet['subject']}",
@@ -219,6 +236,14 @@ def _render_markdown(packet: dict) -> str:
         packet["statute"],
         "",
         packet["request"],
+        "",
+        LANGUAGE["draft"],
+        "",
+        LANGUAGE["hi_summary"],
+        "",
+        packet["language"]["hi_case"],
+        "",
+        LANGUAGE["registry"],
         "",
         "## Case",
         "",
@@ -238,11 +263,23 @@ def _render_markdown(packet: dict) -> str:
         "",
         "## Section 16 interest estimate",
         "",
+        f"- Payments: {audit['payments_total']:.2f} INR",
+        f"- Credits: {audit['credits_total']:.2f} INR",
+        f"- Disputed and excluded: {audit['disputed_amount']:.2f} INR",
+        *[f"- {p['date']} {p['kind']}: {p['amount']:.2f} INR" for p in audit["payments"]],
+        *[
+            f"- Bank rate from {r['effective_from']}: {r['bank_rate_percent']}% (user entry)"
+            for r in audit["rate_periods"]
+        ],
+        (
+            f"- Initial bank rate: {audit['bank_rate_override'] or audit['configured_bank_rate_percent']}% "
+            f"({'user override' if audit['bank_rate_override'] else 'configured'})"
+        ),
         f"- Principal: {interest['principal']}",
         f"- Payment deadline: {interest['payment_deadline']}",
         f"- Estimated through: {interest['as_of']}",
         f"- Days overdue: {interest['days_overdue']}",
-        f"- Annual interest rate (percent): {interest['annual_interest_rate_percent']}",
+        f"- Annual interest rate at estimate date (percent): {interest['annual_interest_rate_percent']}",
         f"- Accrued interest: {interest['accrued_interest']}",
         f"- Total payable on the breakdown: {interest['total_payable']}",
         "",

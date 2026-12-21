@@ -1,4 +1,4 @@
-"""Extract labelled fields from a single fully unpaid INR invoice."""
+"""Extract labelled fields from a single INR invoice for payment review."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from threading import Lock
 
 from pydantic import ValidationError
 
-from app.schemas import InvoiceData
+from app.schemas import InvoiceData, Parties
 from app.services.amounts import extract_amount
 
 _READER = Path(__file__).with_name("pdf_text.py")
@@ -53,7 +53,7 @@ class ReaderBusyError(RuntimeError):
     """The memory-limited reader is already handling another invoice."""
 
 
-def extract_pdf_text(pdf_bytes: bytes) -> str:
+def _read_pdf(pdf_bytes: bytes) -> dict:
     """Bound native reader concurrency and execution time on a small instance."""
     try:
         if not _READER_LOCK.acquire(timeout=2):
@@ -70,16 +70,34 @@ def extract_pdf_text(pdf_bytes: bytes) -> str:
         finally:
             _READER_LOCK.release()
         result = json.loads(process.stdout)
-    except (subprocess.SubprocessError, ValueError) as exc:
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
         raise ValueError("Cannot read this PDF. Export a smaller, unlocked text PDF.") from exc
     if "error" in result:
         raise ValueError(result["error"])
-    return result["text"]
+    return result
+
+
+def extract_pdf_text(pdf_bytes: bytes) -> str:
+    return _read_pdf(pdf_bytes)["text"]
 
 
 def parse_invoice_pdf(pdf_bytes: bytes) -> InvoiceData:
     """Parse invoice bytes into InvoiceData."""
-    return parse_invoice_text(extract_pdf_text(pdf_bytes))
+    result = _read_pdf(pdf_bytes)
+    try:
+        invoice = parse_invoice_text(result["text"])
+    except ValueError as exc:
+        if result["method"] != "text":
+            raise ValueError(
+                "OCR could not reliably read the invoice. Export a searchable PDF with a labelled INR total."
+            ) from exc
+        raise
+    invoice.extraction_method = result["method"]
+    if result["method"] != "text":
+        invoice.extraction_notes.append(
+            "OCR was used. Check every digit, date and party against the original."
+        )
+    return invoice
 
 
 def parse_invoice_text(text: str) -> InvoiceData:
@@ -97,7 +115,18 @@ def parse_invoice_text(text: str) -> InvoiceData:
         r"(?i)₹|\b(?:INR|Rs)\b", cleaned
     ):
         raise ValueError("Only INR invoices are supported.")
+    if re.search(r"(?im)^(?:gst |tax )?credit note(?: *[:#].*| +(?:no\.?|number|#).*)?$", cleaned):
+        raise ValueError(
+            "This is a credit note. Upload the original invoice and enter the dated credit in Step 1."
+        )
     amount, source, notes = extract_amount(cleaned)
+    if re.search(
+        r"(?i)\b(?:credit note|credit applied|advance paid|amount paid|payment received|total paid)\b",
+        cleaned,
+    ):
+        notes.append(
+            "Payment or credit mentioned. Use the original gross amount and enter each adjustment once."
+        )
     parties = _parties(cleaned)
     if not parties.get("seller") or not parties.get("buyer"):
         notes.append("Confirm missing supplier or buyer names before drafting.")
@@ -105,6 +134,7 @@ def parse_invoice_text(text: str) -> InvoiceData:
     try:
         return InvoiceData(
             **parties,
+            extracted_roles=Parties(seller=parties.get("seller"), buyer=parties.get("buyer")),
             **dates,
             invoice_number=_invoice_number(cleaned),
             amount=amount,
@@ -222,6 +252,10 @@ def _parties(text: str) -> dict:
                 existing = result.setdefault(role, name)
                 if existing.casefold() != name.casefold():
                     conflicts.add(role)
+        # Keep malformed labelled candidates visible without claiming registration.
+        candidate = re.search(r"(?i)\bgstin(?:/uin)?\s*[:\-]?\s*([A-Z0-9]{10,20})\b", line)
+        if candidate and role:
+            result.setdefault(f"{role}_gstin", candidate[1].upper())
         for gstin in _GSTIN.findall(line.upper()):
             hints[gstin] = None
             if role and (gstin_pending or re.search(r"(?i)\bgst(?:in| no)", line)):
@@ -234,6 +268,10 @@ def _parties(text: str) -> dict:
     udyam = re.search(r"\bUDYAM[\s-]+([A-Z]{2})[\s-]+(\d{2})[\s-]+(\d{7})\b", text.upper())
     if udyam:
         result["udyam_number"] = "UDYAM-" + "-".join(udyam.groups())
+    else:
+        raw = re.search(r"\bUDYAM-[A-Z0-9-]{4,30}\b", text.upper())
+        if raw:
+            result["udyam_number"] = raw[0]
     return result
 
 

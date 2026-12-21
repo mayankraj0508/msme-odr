@@ -14,7 +14,7 @@ Section 16 — Compound interest at three times the RBI bank rate, with monthly 
 
 Section 16 applies when the buyer fails to pay as required by Section 15. The buyer is liable to pay compound interest with monthly rests on the unpaid amount from the appointed day or, where a written date was agreed, from the day immediately following that date.
 
-The annual rate is three times the bank rate notified by the Reserve Bank of India. Verify each applicable rate for the overdue period. This estimator holds one configured rate constant.
+The annual rate is three times the bank rate notified by the Reserve Bank of India. Verify each applicable rate for the overdue period. This estimator uses the configured bank rate unless the reviewer supplies an initial rate or dated changes. Verify the rate history against RBI notifications.
 
 For this estimate each completed calendar month compounds the balance, using the payment deadline as the anniversary anchor. Remaining days earn a proportion of the next monthly charge. This is an estimation convention, not a Council award.
 

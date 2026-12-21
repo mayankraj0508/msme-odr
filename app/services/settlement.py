@@ -52,6 +52,10 @@ def _schedule(total: int, count: int) -> str:
 def analyze_settlement(request: DisputeAnalyzeRequest) -> DisputeAnalysisResponse:
     breakdown = request.interest_breakdown
     principal = _paise(breakdown.principal)
+    if principal <= 0:
+        raise ValueError(
+            "No undisputed principal remains. Review any interest-only claim separately."
+        )
     accrued = _paise(breakdown.accrued_interest)
     days = breakdown.days_overdue
     count = request.installments
@@ -66,7 +70,11 @@ def analyze_settlement(request: DisputeAnalyzeRequest) -> DisputeAnalysisRespons
         schedule: str,
         reason: str,
     ) -> SettlementOption:
+        base, extra = divmod(principal + paid, payments)
         return SettlementOption(
+            installments_paise=[]
+            if identifier == "msefc-samadhaan"
+            else [base + int(i < extra) for i in range(payments)],
             id=identifier,
             title=title,
             strategy=strategy,
@@ -134,7 +142,7 @@ def analyze_settlement(request: DisputeAnalyzeRequest) -> DisputeAnalysisRespons
         summary=(
             f"{days} days overdue. Delay band is {risk} (low at zero, medium at 1–45 days, high thereafter)."
             f"{warning} The score measures how evenly the estimated interest is split. "
-            "Each offer keeps the full principal. Score = 100 × (1 − absolute difference between "
+            "Each offer keeps the remaining undisputed principal. Score = 100 × (1 − absolute difference between "
             "interest included and forgone / accrued interest), rounded to a whole number. "
             "If interest is zero, all splits score 100. Terms are examples, not statutory discounts. "
             "Party statements do not change amounts or scores."

@@ -88,6 +88,12 @@ def _labelled(lines: list[str], index: int) -> tuple[str, Decimal, int] | None:
     return None
 
 
+_ADJUSTMENT = re.compile(
+    r"(?i)\b(?:line item|unit price|item total|line total|credit note|advance paid|amount paid|"
+    r"credit applied|payment received|total paid|total credit|total discount)\b"
+)
+
+
 def extract_amount(text: str) -> tuple[float, str, list[str]]:
     """Return rupees, source label and any review warnings."""
     lines = text.splitlines()
@@ -104,6 +110,8 @@ def extract_amount(text: str) -> tuple[float, str, list[str]]:
                 for cell in lines[max(0, index - 2) : index + 1]
             )
         previous = lines[index - 1] if index else ""
+        if _ADJUSTMENT.search(line):
+            continue
         labelled = _labelled(lines, index)
         if labelled:
             label, amount, consumed = labelled
@@ -111,6 +119,8 @@ def extract_amount(text: str) -> tuple[float, str, list[str]]:
                 continue
             if label in {"amount", "total", "total amount"} and (
                 tax_table
+                or _ADJUSTMENT.search(previous)
+                and not re.search(r"\d", previous)
                 or re.fullmatch(
                     r"(?i)(?:[icsu]?gst|tax(?:able)?|cess|sub|tds)(?: *@? *\d+(?:\.\d+)?%)? *:?",
                     previous,
@@ -120,6 +130,8 @@ def extract_amount(text: str) -> tuple[float, str, list[str]]:
             priority = _PRIORITY[label]
         else:
             # A bare currency cell may be the value of a tax row or identifier.
+            if _ADJUSTMENT.search(previous):
+                continue
             if tax_table or _NON_TOTAL.search(line) or _NON_TOTAL.search(previous):
                 continue
             if re.fullmatch(_CURRENCY, line, re.IGNORECASE) and index + 1 < len(lines):
@@ -136,10 +148,14 @@ def extract_amount(text: str) -> tuple[float, str, list[str]]:
     if not candidates:
         raise ValueError(
             "No positive INR invoice amount found. Use a labelled total such as "
-            "'Grand Total: INR 2,50,000.00' in a text PDF. Check commas and decimal places."
+            "'Grand Total: INR 2,50,000.00' in a text PDF. Check commas and decimal places. For scans run OCR and upload a searchable PDF."
         )
     priority, _, label, amount = min(candidates)
     notes = []
+    if label in {"amount due", "outstanding amount", "balance due"}:
+        notes.append(
+            "A balance was extracted. Replace it with the original invoice total before entering dated adjustments."
+        )
     if priority >= len(_LABELS) - 1:
         notes.append("Only a generic amount was found. Confirm the principal before continuing.")
     if any(other != amount for _, _, _, other in candidates):

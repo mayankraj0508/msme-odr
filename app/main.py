@@ -1,7 +1,7 @@
 """FastAPI entrypoint for the MSME Online Dispute Resolution MVP."""
 
 import os
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Annotated
 
@@ -22,7 +22,7 @@ from app.schemas import (
     NoticeGenerateRequest,
     NoticeGenerateResponse,
 )
-from app.services.interest import calculate_interest
+from app.services.interest import IST, calculate_interest
 from app.services.notice import UnknownOptionError, build_notice
 from app.services.parser import ReaderBusyError, parse_invoice_pdf
 from app.services.rag import retrieve_rules
@@ -30,7 +30,7 @@ from app.services.settlement import analyze_settlement
 
 app = FastAPI(
     title="MSME Online Dispute Resolution API",
-    version="0.5.2",
+    version="0.6.0",
     description="Estimate delayed payment interest, compare offers and draft a conciliation notice.",
 )
 
@@ -124,6 +124,12 @@ def upload_case(
     filename = file.filename or ""
     if not filename.lower().endswith(".pdf"):
         raise HTTPException(400, "Upload a PDF invoice.")
+    if file.content_type and file.content_type.split(";")[0].lower() not in {
+        "application/pdf",
+        "application/octet-stream",
+        "application/x-pdf",
+    }:
+        raise HTTPException(415, "Select a PDF file exported as application/pdf.")
     if file.size is not None and file.size > MAX_FILE:
         raise HTTPException(413, "Upload a single PDF up to 5 MiB.")
     content = file.file.read(MAX_FILE + 1)
@@ -151,6 +157,7 @@ def upload_case(
         breakdown = None
     return CaseUploadResponse(
         filename=filename,
+        identifier_checks=invoice.checks,
         extracted_data=invoice,
         interest_breakdown=breakdown,
         relevant_rules=retrieve_rules(
@@ -169,12 +176,16 @@ def review_case(invoice: InvoiceData) -> InterestBreakdown:
 
 
 def _verify_case(payload: CaseInput) -> None:
+    if payload.interest_breakdown.as_of > datetime.now(IST).date():
+        raise HTTPException(
+            422, "A future estimate date is not supported. Recalculate the invoice."
+        )
     try:
         expected = calculate_interest(payload.extracted_data, payload.interest_breakdown.as_of)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     if expected != payload.interest_breakdown:
-        raise HTTPException(422, "Inconsistent interest breakdown. Read the invoice again.")
+        raise HTTPException(422, "Invoice details changed. Review Step 1 and recalculate.")
 
 
 @app.post("/analyze-dispute")
@@ -190,6 +201,11 @@ def analyze_dispute(payload: DisputeAnalyzeRequest) -> DisputeAnalysisResponse:
 def generate_notice(payload: NoticeGenerateRequest) -> NoticeGenerateResponse:
     if not payload.extracted_data.seller or not payload.extracted_data.buyer:
         raise HTTPException(422, "Enter the supplier and buyer names in Step 1 before drafting.")
+    if (payload.analysis.seller, payload.analysis.buyer) != (
+        payload.extracted_data.seller,
+        payload.extracted_data.buyer,
+    ):
+        raise HTTPException(422, "Party roles changed. Compare options again.")
     structured = next(
         (
             option
@@ -215,14 +231,27 @@ def generate_notice(payload: NoticeGenerateRequest) -> NoticeGenerateResponse:
         raise HTTPException(422, str(exc)) from exc
 
 
+@app.get("/sample-invoice.pdf", include_in_schema=False)
+def sample_invoice() -> FileResponse:
+    return FileResponse(
+        _FRONTEND_DIR.parent / "sample_overdue_invoice.pdf", media_type="application/pdf"
+    )
+
+
 @app.get("/app.js", include_in_schema=False)
 def script() -> FileResponse:
-    return FileResponse(_FRONTEND_DIR / "app.js", media_type="text/javascript")
+    return FileResponse(
+        _FRONTEND_DIR / "app.js",
+        media_type="text/javascript",
+        headers={"Cache-Control": "no-cache"},
+    )
 
 
 @app.get("/styles.css", include_in_schema=False)
 def styles() -> FileResponse:
-    return FileResponse(_FRONTEND_DIR / "styles.css", media_type="text/css")
+    return FileResponse(
+        _FRONTEND_DIR / "styles.css", media_type="text/css", headers={"Cache-Control": "no-cache"}
+    )
 
 
 @app.get("/ui", include_in_schema=False)

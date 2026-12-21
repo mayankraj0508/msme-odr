@@ -2,12 +2,13 @@
 
 import calendar
 import os
+from bisect import bisect_right
 from datetime import date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, localcontext
 
 from dotenv import load_dotenv
 
-from app.schemas import InterestBreakdown, InvoiceData
+from app.schemas import InterestBreakdown, InterestRow, InvoiceData
 
 load_dotenv()
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -60,51 +61,168 @@ def _anniversary(anchor: date, offset: int) -> date:
     return date(year, month, min(anchor.day, calendar.monthrange(year, month)[1]))
 
 
+RATE_WARNING = (
+    "RBI bank rates can change over time. This estimate uses configured or user-supplied "
+    "rates only. Verify historical rates and effective dates against RBI notifications."
+)
+
+
+def _validate_roles(invoice: InvoiceData) -> None:
+    def key(value: str | None) -> str:
+        return " ".join((value or "").casefold().split())
+
+    seller, buyer = key(invoice.seller), key(invoice.buyer)
+    if seller and seller == buyer:
+        raise ValueError("Supplier and buyer must be different parties.")
+    if invoice.confirmed_roles is not None:
+        if not seller or not buyer or invoice.confirmed_roles != invoice.parties:
+            raise ValueError("Party details changed. Confirm both roles again.")
+    elif invoice.extracted_roles:
+        original = invoice.extracted_roles
+        if (seller and seller == key(original.buyer)) or (buyer and buyer == key(original.seller)):
+            raise ValueError(
+                "A party changed sides. Confirm the supplier and buyer before continuing."
+            )
+
+
 def calculate_interest(
     invoice: InvoiceData, reference_date: date | None = None
 ) -> InterestBreakdown:
+    """Dated credits affect principal at the start of the day. Only anniversaries compound."""
+    _validate_roles(invoice)
     as_of = reference_date or datetime.now(IST).date()
     deadline, reason = _deadline(invoice)
-    days = max(0, (as_of - deadline).days)
-    months = remaining = 0
-    period = 1
-    if days:
-        months = (as_of.year - deadline.year) * 12 + as_of.month - deadline.month
-        if _anniversary(deadline, months) > as_of:
-            months -= 1
-        last = _anniversary(deadline, months)
-        remaining = (as_of - last).days
-        period = (_anniversary(deadline, months + 1) - last).days
+    payments = sorted(invoice.payments, key=lambda p: (p.date, p.kind, p.amount))
+    rates = sorted(invoice.rate_periods, key=lambda r: r.effective_from)
+    starts = [r.effective_from for r in rates]
+    if len(set(starts)) != len(starts):
+        raise ValueError("Use only one bank rate per effective date.")
+    if any(day > as_of for day in starts) or any(p.date > as_of for p in payments):
+        raise ValueError(
+            "Payments, credits and rate changes cannot be later than the estimate date."
+        )
+    net_label = "payable" in invoice.amount_source or invoice.amount_source.startswith("net ")
+    if invoice.payments and (
+        invoice.amount_source in {"balance due", "amount due", "outstanding amount"}
+        or (
+            net_label
+            and any(
+                note.startswith("Payment or credit mentioned") for note in invoice.extraction_notes
+            )
+        )
+    ):
+        raise ValueError(
+            "Enter the original gross invoice amount before subtracting payments or credits."
+        )
 
-    principal = Decimal(str(invoice.amount))
-    annual = 3 * RBI_BANK_RATE_PERCENT
+    gross = Decimal(str(invoice.amount))
+    disputed = Decimal(str(invoice.disputed_amount))
+    paid = sum(Decimal(str(p.amount)) for p in payments if p.kind == "payment")
+    credits = sum(Decimal(str(p.amount)) for p in payments if p.kind == "credit")
+    balance = gross - paid - credits
+    net = balance - disputed
+    if net < 0:
+        raise ValueError(
+            "Payments, credit notes and disputed amount together exceed the invoice total."
+        )
+
+    def rate_at(day: date) -> tuple[Decimal, str]:
+        index = bisect_right(starts, day) - 1
+        if index >= 0:
+            return Decimal(str(rates[index].bank_rate_percent)), "dated override"
+        if invoice.bank_rate_percent is not None:
+            return Decimal(str(invoice.bank_rate_percent)), "user override"
+        return RBI_BANK_RATE_PERCENT, "configured"
+
+    annual = rate_at(as_of)[0] * 3
+    days = max(0, (as_of - deadline).days)
+    ledger = []
+    months = remaining = 0
+    period = None
+    rested = accrued = Decimal(0)
+    start = deadline + timedelta(days=1)
+    boundaries = set(starts) | {payment.date for payment in payments}
     with localcontext() as context:
         context.prec = 40
-        rate = annual / 1200
-        balance = principal * (1 + rate) ** months * (1 + rate * remaining / period)
-        # The public API uses JSON numbers. Keep paise representable in browsers.
-        if balance >= 10**13:
-            raise ValueError(
-                "Estimated balance is outside the supported range. Check dates and amount."
-            )
-        interest = (balance - principal).quantize(PAISA, rounding=ROUND_HALF_UP)
-    partial = f"{remaining}/{period} of the next month" if remaining else "no partial month"
+        while start <= as_of:
+            anniversary = _anniversary(deadline, months + 1)
+            period = (anniversary - start).days + 1
+            end = min(anniversary, as_of)
+            cuts = sorted(day for day in boundaries if start < day <= end)
+            for stop in [*cuts, end + timedelta(days=1)]:
+                principal = (
+                    gross
+                    - disputed
+                    - sum(Decimal(str(p.amount)) for p in payments if p.date <= start)
+                )
+                bank, source = rate_at(start)
+                duration = (stop - start).days
+                charge = (
+                    (principal + rested) * 3 * bank * duration / (1200 * period)
+                    if principal
+                    else Decimal(0)
+                )
+                accrued += charge
+                if principal + accrued >= 10**13:
+                    raise ValueError(
+                        "Estimated balance is outside the supported range. Check dates and amount."
+                    )
+                ledger.append(
+                    InterestRow(
+                        start=start,
+                        end=stop - timedelta(days=1),
+                        days=duration,
+                        month_days=period,
+                        principal=float(principal),
+                        rested_interest=float(rested),
+                        bank_rate_percent=float(bank),
+                        source=source,
+                        interest=float(charge),
+                        monthly_rest=stop > anniversary,
+                    )
+                )
+                start = stop
+            if end == anniversary:
+                months += 1
+                rested = accrued
+                period = (_anniversary(deadline, months + 1) - end).days
+            else:
+                remaining = (end - _anniversary(deadline, months)).days
+        interest = accrued.quantize(PAISA, rounding=ROUND_HALF_UP)
     return InterestBreakdown(
-        principal=invoice.amount,
+        invoice_amount=invoice.amount,
+        remaining_balance=float(balance),
+        principal=float(net),
+        payments_total=float(paid),
+        credits_total=float(credits),
+        disputed_amount=invoice.disputed_amount,
+        configured_bank_rate_percent=float(RBI_BANK_RATE_PERCENT),
+        bank_rate_override=invoice.bank_rate_percent,
+        rate_periods=rates,
+        rate_warning=RATE_WARNING,
+        ledger=ledger,
+        payments=payments,
+        roles=invoice.parties,
+        roles_confirmed=invoice.confirmed_roles is not None,
+        identifier_checks=invoice.checks,
         payment_deadline=deadline,
         as_of=as_of,
         days_overdue=days,
         full_months=months,
         remaining_days=remaining,
-        period_days=period if days else None,
+        period_days=period,
         annual_interest_rate_percent=float(annual),
         accrued_interest=float(interest),
-        total_payable=float(principal + interest),
+        total_payable=float(net + interest),
         rule_applied=(
-            f"Section 15. {reason} Pay by {deadline}. Section 16 interest starts {deadline + timedelta(days=1)} "
-            f"if unpaid. As of {as_of} there are {days} overdue days. "
-            f"Fixed illustrative bank rate {RBI_BANK_RATE_PERCENT}% × 3 = {annual}% annually. "
-            f"Monthly rate = annual rate / 12. {months} calendar monthly rests, then simple interest for "
-            f"{partial} on the rested balance. Rounded once to paise. Verify the rate for the actual period."
+            f"Section 15. {reason} Pay by {deadline}. Section 16 runs from {deadline + timedelta(days=1)} "
+            f"if unpaid. As of {as_of}, {days} days past deadline. INR {gross:.2f} less payments "
+            f"{paid:.2f}, credits {credits:.2f} and disputed {disputed:.2f} leaves {net:.2f}. "
+            "Exclude disputed principal throughout. Apply payments and credits at the start of their date. "
+            f"Annual rate at estimate date = 3 × {rate_at(as_of)[0]}% = {annual}% ({rate_at(as_of)[1]}). "
+            f"{months} calendar monthly rests and {remaining} additional days. "
+            "Each segment uses the outstanding principal plus previously rested interest, "
+            "times the segment's annual rate divided by 12, prorated by days in the rest period. "
+            "Accrual stops on full principal clearance. Round once to paise. " + RATE_WARNING
         ),
     )

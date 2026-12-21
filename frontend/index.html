@@ -1,201 +1,390 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>MSME ODR — conciliation draft</title>
-  <link rel="icon" href="/ui/icon.svg">
-  <link rel="stylesheet" href="/styles.css">
-</head>
-<body>
-  <header class="site-header no-print">
-    <div class="container py-3 d-flex flex-wrap justify-content-between align-items-end gap-3">
-      <div>
-        <p class="eyebrow mb-1">MSMED Act, 2006 · Sections 15, 16 and 18</p>
-        <h1 class="h3 mb-1">Delayed-payment conciliation draft</h1>
-        <p class="mb-0 header-lead">Upload a supplier invoice, review the statutory interest estimate, compare three settlement options, and draft a notice. Nothing here is a Council award.</p>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>MSME ODR · Delayed payment workbench</title>
+    <link rel="icon" href="/ui/icon.svg" />
+    <link rel="stylesheet" href="/styles.css" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap bar">
+        <div class="brand">
+          <img src="/ui/icon.svg" width="38" height="38" alt="" />MSME ODR <small>v0.6.0</small>
+        </div>
+        <div class="actions">
+          <span id="health" role="status">Checking</span>
+          <div class="seg">
+            <button id="en" aria-pressed="true">EN</button
+            ><button lang="hi" id="hi" aria-pressed="false">हिंदी</button>
+          </div>
+        </div>
       </div>
-      <a class="docs-link" href="/docs">API docs</a>
-    </div>
-  </header>
-
-  <main class="container py-4">
-    <section class="step-card no-print" aria-labelledby="step-upload">
-      <div class="step-kicker">Step 1</div>
-      <h2 id="step-upload" class="h4">Invoice</h2>
-      <p class="hint">Use one fully unpaid INR invoice with selectable text, up to 5 MiB and 20 pages. Verify the figures before drafting.</p>
-      <p id="startup-warning" role="alert">Waiting for the application script. If this persists, enable JavaScript and refresh.</p>
-      <form id="upload-form" method="post" action="/upload-case" enctype="multipart/form-data" class="row g-3 align-items-end">
-        <div class="col-12 col-lg-7">
-          <label class="form-label" for="invoice-file">PDF invoice</label>
-          <input class="form-control" id="invoice-file" name="file" type="file" accept="application/pdf,.pdf" required>
-          <label class="form-label mt-2" for="acceptance-date">Acceptance or deemed acceptance date (optional)</label>
-          <input class="form-control" type="date" id="acceptance-date">
-          <span class="hint">Overrides the PDF. Otherwise we use the labelled acceptance date or estimate from the invoice date.</span>
-        </div>
-        <div class="col-12 col-lg-5">
-          <div class="form-check mb-2">
-            <input class="form-check-input" id="written-agreement" type="checkbox">
-            <label class="form-check-label" for="written-agreement">Written agreement on record, even if the PDF does not say so</label>
+    </header>
+    <main class="wrap">
+      <nav aria-label="Steps">
+        <button aria-current="step">
+          <b>1</b><span data-hi="चालान और पक्ष">Invoice &amp; roles</span></button
+        ><i></i> <button disabled><b>2</b><span data-hi="समझौते के विकल्प">Settlement matrix</span></button
+        ><i></i>
+        <button disabled><b>3</b><span data-hi="सुलह नोटिस">Conciliation notice</span></button>
+      </nav>
+      <div class="hero">
+        <div>
+          <div class="eyebrow" data-hi="एमएसएमईडी अधिनियम, 2006  ·  धाराएँ 15, 16 और 18">
+            MSMED Act, 2006 &nbsp;·&nbsp; Sections 15, 16 &amp; 18
           </div>
-          <button class="btn btn-ink" id="upload-btn" type="submit" disabled>
-            <span class="spinner-border spinner-border-sm me-1 d-none" id="upload-spin" aria-hidden="true"></span>
-            <span id="upload-label">Read invoice</span>
-          </button>
+          <h1 id="title" tabindex="-1">Resolve a delayed payment</h1>
+          <p id="intro">Check your invoice, compare settlement terms and draft a conciliation notice.</p>
         </div>
-      </form>
-      <p id="case-status" role="status"></p>
-      <p class="form-error mt-3 d-none" id="upload-error" role="alert"></p>
-      <div class="d-none mt-4" id="upload-result">
-        <div class="row g-3">
-          <div class="col-12 col-lg-6">
-            <h3 class="h6 section-label">Extracted invoice</h3>
-            <dl class="fact-grid" id="invoice-facts"></dl>
+        <img src="/ui/court.svg" alt="" />
+      </div>
+      <div id="invoice-facts" aria-live="polite" hidden></div>
+      <p id="status" role="status" hidden></p>
+      <p id="error" role="alert" tabindex="-1" hidden></p>
+      <noscript>Enable JavaScript to read a PDF and keep your edits on this page.</noscript>
+      <div id="workspace">
+        <div id="step1" class="layout">
+          <div>
+            <form
+              id="upload"
+              class="step-card"
+              action="/upload-case"
+              method="post"
+              enctype="multipart/form-data"
+            >
+              <div class="bar">
+                <h2 data-hi="चालान अपलोड करें">Upload invoice</h2>
+                <span class="tag">PDF · 5 MiB <span data-hi="तक">max</span></span>
+              </div>
+              <div id="drop">
+                <svg
+                  aria-hidden="true"
+                  width="100"
+                  height="80"
+                  viewBox="0 0 100 80"
+                  fill="none"
+                  stroke="#116651"
+                  stroke-width="1.8"
+                  stroke-linejoin="round"
+                >
+                  <circle cx="48" cy="41" r="35" fill="#deeee6" stroke="none" />
+                  <rect
+                    x="21"
+                    y="15"
+                    width="42"
+                    height="53"
+                    rx="5"
+                    transform="rotate(-12 21 15)"
+                    fill="#bbdacf"
+                  />
+                  <path d="M37 7h21l15 15v39q0 5-5 5H37q-5 0-5-5V12q0-5 5-5Z" fill="#fffefa" />
+                  <path d="M58 7v15h15" fill="#b8ded1" />
+                  <path d="M41 30h22M41 38h22M41 46h11" stroke-linecap="round" />
+                  <circle cx="72" cy="55" r="15" fill="#ffd58f" stroke="#af6817" />
+                  <path stroke="#714413" d="M66 48h12m-12 4h12m-11-4h3a4.5 4.5 0 0 1 0 9h-3l8 6" />
+                </svg>
+                <h3 id="filename" data-hi="चालान की PDF यहाँ छोड़ें">Drop your invoice PDF here</h3>
+                <p data-hi="स्पष्ट, खोजने योग्य PDF चुनें। स्कैन के लिए पहले OCR करें।">
+                  Use a searchable PDF. For scans, run OCR before uploading.
+                </p>
+                <input
+                  hidden
+                  id="invoice-file"
+                  name="file"
+                  type="file"
+                  accept="application/pdf,.pdf"
+                  aria-label="Invoice PDF"
+                />
+                <div class="actions center">
+                  <button class="primary" type="button" id="choose" disabled>
+                    <svg
+                      width="18"
+                      height="18"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      aria-hidden="true"
+                    >
+                      <path d="M12 16V3m-5 5 5-5 5 5M4 14v6h16v-6" /></svg
+                    ><span data-hi="PDF चुनें">Choose PDF</span>
+                  </button>
+                  <button
+                    type="submit"
+                    class="primary"
+                    id="upload-btn"
+                    hidden
+                    disabled
+                    data-hi="चालान पढ़ें"
+                  >
+                    Read invoice
+                  </button>
+                </div>
+              </div>
+              <div class="demo">
+                <span data-hi="चालान नहीं है?">No invoice handy?</span>
+                <button class="link" type="button" id="sample" disabled>
+                  <span data-hi="नमूना आज़माएँ">Try a sample invoice</span> →
+                </button>
+              </div>
+            </form>
+            <form id="review-form" class="step-card" method="post" hidden>
+              <div class="bar">
+                <h2 data-hi="पक्षों की पुष्टि करें">Verify the parties</h2>
+                <button type="button" id="swap">⇄ <span data-hi="पक्ष बदलें">Swap roles</span></button>
+              </div>
+              <p id="source"></p>
+              <div id="notes"></div>
+              <p
+                class="caution"
+                data-hi="केवल अनुमान। बैंक दरें बदल सकती हैं। ऐतिहासिक दरें और स्वीकृति तिथि जाँचें। यह कानूनी सलाह या परिषद का निर्णय नहीं है।"
+              >
+                Estimate only. Bank rates can change. Verify historical rates and acceptance before
+                relying on this calculation. No legal advice or Council award.
+              </p>
+              <div class="fields">
+                <label
+                  ><span data-hi="आपूर्तिकर्ता">Supplier</span
+                  ><input id="review-seller" maxlength="200" required
+                /></label>
+                <label
+                  ><span data-hi="खरीदार">Buyer</span><input id="review-buyer" maxlength="200" required
+                /></label>
+                <label
+                  ><span data-hi="आपूर्तिकर्ता GSTIN">Supplier GSTIN</span
+                  ><input id="review-seller_gstin" maxlength="40" /><small id="seller_gstin"></small
+                ></label>
+                <label
+                  ><span data-hi="खरीदार GSTIN">Buyer GSTIN</span
+                  ><input id="review-buyer_gstin" maxlength="40" /><small id="buyer_gstin"></small
+                ></label>
+                <label
+                  ><span data-hi="उद्यम संख्या">Udyam number</span
+                  ><input id="review-udyam_number" maxlength="40" /><small id="udyam_number"></small
+                ></label>
+                <p data-hi="केवल प्रारूप की जाँच। सरकारी रजिस्ट्री से सत्यापन नहीं किया गया।">
+                  Offline syntax checks only. No government registry verification.
+                </p>
+              </div>
+              <label class="confirm"
+                ><input id="confirm" type="checkbox" /><span
+                  data-hi="मैंने चालान में दोनों पक्षों की भूमिकाएँ जाँच ली हैं।"
+                  >I checked both roles against the invoice.</span
+                ></label
+              >
+              <h2 data-hi="चालान का विवरण">Invoice details</h2>
+              <div class="fields">
+                <label
+                  ><span data-hi="चालान संख्या">Invoice number</span
+                  ><input id="review-invoice_number" maxlength="200"
+                /></label>
+                <label
+                  ><span data-hi="कुल राशि (₹)">Gross principal (₹)</span
+                  ><input id="review-amount" type="number" min=".01" step=".01" required
+                /></label>
+                <label
+                  ><span data-hi="चालान तिथि">Invoice date</span
+                  ><input type="date" id="review-invoice_date"
+                /></label>
+                <label
+                  ><span data-hi="स्वीकृति या मानी गई स्वीकृति">Acceptance / deemed acceptance</span
+                  ><input type="date" id="review-acceptance_date"
+                /></label>
+                <label
+                  ><span data-hi="लिखित भुगतान तिथि">Written due date</span
+                  ><input type="date" id="review-due_date"
+                /></label>
+                <label
+                  ><span data-hi="विवादित राशि (₹)">Disputed amount (₹)</span
+                  ><input id="review-disputed_amount" type="number" min="0" step=".01" required
+                /></label>
+              </div>
+              <label class="confirm"
+                ><input id="review-agreement" type="checkbox" /><span
+                  data-hi="लिखित भुगतान शर्तों की पुष्टि की गई है"
+                  >Written payment terms confirmed</span
+                ></label
+              >
+              <p
+                data-hi="स्वीकृति न हो तो चालान तिथि का अनुमान लिया जाता है। विवादित राशि पर पूरी अवधि में ब्याज नहीं जुड़ता।"
+              >
+                Missing acceptance uses the invoice date as a proxy. Disputed principal is excluded
+                throughout.
+              </p>
+              <details id="adjust">
+                <summary data-hi="पूर्व भुगतान और क्रेडिट नोट">Prior payments &amp; credit notes</summary>
+                <p data-hi="मूल कुल राशि से प्रत्येक कटौती उसकी तारीख से होगी। दो बार न घटाएँ।">
+                  Enter the gross invoice above. Deduct each amount once, on its effective date.
+                </p>
+                <div id="payments"></div>
+                <button id="add-payment" type="button" data-hi="+ कटौती जोड़ें">+ Add adjustment</button>
+              </details>
+              <details id="rates">
+                <summary data-hi="आरबीआई बैंक दर और अवधि">RBI bank rate &amp; periods</summary>
+                <p data-hi="दरें बदलती हैं। ऐतिहासिक दरें आरबीआई की सूचनाओं से जाँचें। नई दर अपनी तिथि से लागू होगी।">
+                  Rates change. Verify historical RBI notifications. Each dated rate replaces the previous
+                  rate from that day.
+                </p>
+                <label
+                  ><span data-hi="प्रारंभिक बैंक दर % (वैकल्पिक)">Initial bank rate % (optional)</span
+                  ><input
+                    id="review-bank_rate_percent"
+                    type="number"
+                    min=".000001"
+                    max="100"
+                    step=".000001"
+                /></label>
+                <div id="rate_periods"></div>
+                <button type="button" id="add-rate" data-hi="+ दर जोड़ें">+ Add dated rate</button>
+              </details>
+              <details>
+                <summary data-hi="पक्षों के कथन और किस्तें">Private notes &amp; instalments</summary>
+                <div class="fields">
+                  <label
+                    ><span data-hi="आपूर्तिकर्ता का कथन">Supplier stance</span
+                    ><textarea id="seller-stance" maxlength="2000"></textarea>
+                  </label>
+                  <label
+                    ><span data-hi="खरीदार का कथन">Buyer stance</span
+                    ><textarea id="buyer-stance" maxlength="2000"></textarea>
+                  </label>
+                  <label
+                    ><span data-hi="किस्तें (1–24)">Instalments (1–24)</span
+                    ><input id="installments" type="number" min="1" max="24" value="3" required
+                  /></label>
+                </div>
+              </details>
+              <div class="actions end">
+                <button type="button" id="review-btn" data-hi="फिर गणना करें">Recalculate</button>
+                <button class="primary" id="analyze-btn" disabled>
+                  <span data-hi="विकल्प देखें">Compare options</span> →
+                </button>
+              </div>
+            </form>
           </div>
-          <div class="col-12 col-lg-6">
-            <h3 class="h6 section-label">Section 16 interest</h3>
-            <dl class="fact-grid" id="interest-facts"></dl>
-          </div>
+          <aside class="step-card">
+            <div class="bar">
+              <h2 data-hi="समाधान की तैयारी">Samadhaan readiness</h2>
+              <span id="count" class="tag">0 / 5</span>
+            </div>
+            <progress max="5" value="0" aria-label="Documents ready"></progress>
+            <p data-hi="एमएसईएफसी के लिए उपलब्ध रिकॉर्ड चुनें।">
+              Tick the records you have for an MSEFC reference.
+            </p>
+            <label
+              ><input type="checkbox" /><span
+                ><strong data-hi="कर चालान">Tax invoice</strong
+                ><small data-hi="संख्या, तिथि और दोनों पक्ष">Number, date and both parties</small></span
+              ></label
+            >
+            <label
+              ><input type="checkbox" /><span
+                ><strong data-hi="उद्यम प्रमाणपत्र">Udyam certificate</strong
+                ><small data-hi="पात्रता और पंजीकरण तिथि जाँचें"
+                  >Check eligibility and registration date</small
+                ></span
+              ></label
+            >
+            <label
+              ><input type="checkbox" /><span
+                ><strong data-hi="खरीद आदेश या अनुबंध">Purchase order or contract</strong
+                ><small data-hi="लिखित भुगतान शर्तें">Agreed payment terms</small></span
+              ></label
+            >
+            <label
+              ><input type="checkbox" /><span
+                ><strong data-hi="डिलीवरी का प्रमाण">Proof of delivery</strong
+                ><small data-hi="स्वीकृति और लिखित आपत्तियाँ"
+                  >Acceptance and any written objections</small
+                ></span
+              ></label
+            >
+            <label
+              ><input type="checkbox" /><span
+                ><strong data-hi="भुगतान रिकॉर्ड">Payment ledger</strong
+                ><small data-hi="रसीदें, क्रेडिट नोट और अनुस्मारक"
+                  >Receipts, credit notes and reminders</small
+                ></span
+              ></label
+            >
+            <p id="missing"></p>
+          </aside>
         </div>
-        <p class="rule-applied mt-3" id="rule-applied"></p>
-        <p id="extraction-notes" role="status"></p>
-        <details id="review-panel">
-          <summary>Review or correct invoice details</summary>
-          <p class="hint">Use the unpaid principal in rupees without commas. Apply changes to recalculate before comparing options.</p>
-          <form id="review-form" class="row g-3" method="post">
-            <div class="col-md-6">
-              <label class="form-label" for="review-seller">Supplier</label>
-              <input id="review-seller" class="form-control" maxlength="200">
+        <section id="step2" hidden>
+          <div class="bar"><span class="roles"></span><span class="tag" id="risk"></span></div>
+          <div id="options"></div>
+          <details open>
+            <summary data-hi="ब्याज विभाजन स्कोर">Interest split score</summary>
+            <p
+              data-hi="स्कोर = 100 × (1 − |देय ब्याज − छोड़ा गया ब्याज| / कुल ब्याज), निकटतम पूर्णांक। शून्य ब्याज पर 100। यह वसूली की संभावना नहीं है।"
+            >
+              Score = 100 × (1 − |included − forgone| / estimated interest), rounded to the nearest
+              integer. Zero interest scores 100. This measures symmetry only, never recovery odds or legal
+              entitlement.
+            </p>
+          </details>
+          <div class="bar tools">
+            <button class="back" data-hi="← चालान में बदलाव">← Edit invoice</button>
+            <div class="actions">
+              <label
+                ><span data-hi="प्राप्तकर्ता">Recipient</span>
+                <select id="recipient-role">
+                  <option value="buyer" data-hi="खरीदार">Buyer</option>
+                  <option value="seller" data-hi="आपूर्तिकर्ता">Supplier</option>
+                  <option value="msefc" data-hi="परिषद">MSEFC</option>
+                </select></label
+              >
+              <label
+                ><span data-hi="प्रारूप">Format</span>
+                <select id="notice-format">
+                  <option value="markdown">Markdown</option>
+                  <option value="text">Text</option>
+                  <option value="json">JSON</option>
+                </select></label
+              >
+              <button class="primary" id="notice-btn" disabled>
+                <span data-hi="नोटिस बनाएँ">Draft notice</span> →
+              </button>
             </div>
-            <div class="col-md-6">
-              <label class="form-label" for="review-buyer">Buyer</label>
-              <input id="review-buyer" class="form-control" maxlength="200">
+          </div>
+        </section>
+        <section id="step3" hidden>
+          <div class="bar">
+            <span class="roles"></span
+            ><button class="back" data-hi="← विकल्प देखें">← Compare options</button>
+          </div>
+          <div id="notice-sheet" class="step-card">
+            <div class="bar tools">
+              <div class="seg">
+                <button id="preview" data-hi="पूर्वावलोकन">Rendered preview</button
+                ><button id="raw" data-hi="मूल मार्कडाउन">Raw Markdown</button>
+              </div>
+              <div class="actions">
+                <button id="copy" data-hi="मार्कडाउन कॉपी करें">Copy Markdown</button
+                ><button id="download">↓ .md</button
+                ><button id="json" data-hi="↓ केस JSON">↓ Case JSON</button
+                ><button id="print" data-hi="प्रिंट करें">Print</button>
+              </div>
             </div>
-            <div class="col-md-6">
-              <label class="form-label" for="review-invoice_number">Invoice number</label>
-              <input id="review-invoice_number" class="form-control" maxlength="200">
-            </div>
-            <div class="col-md-6">
-              <label class="form-label" for="review-amount">Principal (INR)</label>
-              <input id="review-amount" class="form-control" type="number" min="0.01" step="0.01" required>
-            </div>
-            <div class="col-md-4">
-              <label class="form-label" for="review-invoice_date">Invoice date</label>
-              <input id="review-invoice_date" class="form-control" type="date">
-            </div>
-            <div class="col-md-4">
-              <label class="form-label" for="review-acceptance_date">Acceptance date</label>
-              <input id="review-acceptance_date" class="form-control" type="date">
-            </div>
-            <div class="col-md-4">
-              <label class="form-label" for="review-due_date">Due date</label>
-              <input id="review-due_date" class="form-control" type="date">
-            </div>
-            <label><input id="review-agreement" type="checkbox"> Written payment terms confirmed</label>
-            <div>
-              <button type="submit" class="btn btn-ink" id="review-btn">Apply and recalculate</button>
-            </div>
-          </form>
-          <p class="form-error mt-3 d-none" id="review-error" role="alert"></p>
+            <p id="notice-meta"></p>
+            <article id="notice-body" lang="en"></article>
+          </div>
+        </section>
+        <details class="step-card" id="audit" hidden>
+          <summary data-hi="गणना का विवरण · धाराएँ 15, 16 और 18">
+            Calculation audit · Sections 15, 16 &amp; 18
+          </summary>
+          <div id="math"></div>
         </details>
       </div>
-    </section>
-
-    <section class="step-card no-print" aria-labelledby="step-analyze">
-      <div class="step-kicker">Step 2</div>
-      <h2 id="step-analyze" class="h4">Settlement options</h2>
-      <form id="analyze-form" class="row g-3">
-        <div class="col-12 col-md-6">
-          <label class="form-label" for="buyer-stance">Buyer stance <span class="optional">optional</span></label>
-          <textarea class="form-control" id="buyer-stance" maxlength="2000" rows="2" placeholder="What the buyer has said, if anything"></textarea>
-        </div>
-        <div class="col-12 col-md-6">
-          <label class="form-label" for="seller-stance">Supplier stance <span class="optional">optional</span></label>
-          <textarea class="form-control" id="seller-stance" maxlength="2000" rows="2" placeholder="What the supplier has said, if anything"></textarea>
-        </div>
-        <div class="col-6 col-md-3">
-          <label class="form-label" for="installments">Instalments</label>
-          <input class="form-control" id="installments" type="number" min="1" max="24" step="1" value="3" required>
-        </div>
-        <div class="col-12 col-md-9 d-flex align-items-end">
-          <button class="btn btn-ink" id="analyze-btn" type="submit" disabled>
-            <span class="spinner-border spinner-border-sm me-1 d-none" id="analyze-spin" aria-hidden="true"></span>
-            <span id="analyze-label">Compare options</span>
-          </button>
-        </div>
-      </form>
-      <p class="hint mb-0 mt-2">Choose 1–24 instalments. Stance notes stay in this tab and are excluded from notices. The score measures how evenly each proposal splits the estimated interest.</p>
-      <p class="form-error mt-3 d-none" id="analyze-error" role="alert"></p>
-      <div class="d-none mt-4" id="analysis-result">
-        <div class="d-flex flex-wrap align-items-center gap-3 mb-3">
-          <span id="score-label">Best interest split</span>
-          <p class="score mb-0"><span id="fairness-score"></span><span class="score-suffix">/100</span></p>
-          <span class="badge rounded-pill" id="risk-badge"></span>
-        </div>
-        <p id="analysis-summary"></p>
-        <div class="row g-3" id="option-cards"></div>
-      </div>
-    </section>
-
-    <section class="step-card" aria-labelledby="step-notice">
-      <div class="no-print">
-        <div class="step-kicker">Step 3</div>
-        <h2 id="step-notice" class="h4">Conciliation notice</h2>
-        <form id="notice-form" class="row g-3 align-items-end">
-          <div class="col-12 col-md-4">
-            <label class="form-label" for="recipient-role">Recipient</label>
-            <select class="form-select" id="recipient-role">
-              <option value="buyer" selected>Buyer</option>
-              <option value="seller">Supplier</option>
-              <option value="msefc">MSEFC</option>
-            </select>
-          </div>
-          <div class="col-12 col-md-4">
-            <label class="form-label" for="notice-format">Format</label>
-            <select class="form-select" id="notice-format">
-              <option value="markdown" selected>Markdown</option>
-              <option value="text">Plain text</option>
-              <option value="json">JSON</option>
-            </select>
-          </div>
-          <div class="col-12 col-md-4">
-            <button class="btn btn-ink" id="notice-btn" type="submit" disabled>
-              <span class="spinner-border spinner-border-sm me-1 d-none" id="notice-spin" aria-hidden="true"></span>
-              <span id="notice-label">Draft notice</span>
-            </button>
-          </div>
-        </form>
-        <p class="hint mb-0 mt-2">Choose one settlement card first. Draft again after changing the recipient or the format.</p>
-        <p class="form-error mt-3 d-none" id="notice-error" role="alert"></p>
-      </div>
-
-      <article class="d-none mt-4" id="notice-sheet">
-        <header class="notice-head">
-          <p class="eyebrow mb-1" id="notice-meta"></p>
-          <h3 class="h5" id="notice-subject"></h3>
-        </header>
-        <div id="notice-body"></div>
-        <h3 class="h6 section-label mt-4">Disclaimer</h3>
-        <p class="disclaimer" id="notice-disclaimer"></p>
-        <h3 class="h6 section-label">Cited rules</h3>
-        <div id="cited-rules"></div>
-        <div class="d-flex flex-wrap gap-2 mt-3 no-print">
-          <button class="btn btn-outline-ink" id="copy-btn" type="button">Copy to clipboard</button>
-          <button class="btn btn-outline-ink" id="download-btn" type="button">Download notice</button>
-          <button class="btn btn-outline-ink" id="print-btn" type="button">Print / Save as PDF</button>
-          <span class="copy-status" id="copy-status" role="status"></span>
-        </div>
-      </article>
-    </section>
-  </main>
-
-  <footer class="site-footer no-print">
-    <div class="container py-3 d-flex flex-wrap justify-content-between gap-2">
-      <span>Draft discussion aid. Not legal advice and not an MSEFC award.</span>
-      <span>API <code id="api-base-label"></code></span>
-    </div>
-  </footer>
-
-  <script src="/app.js"></script>
-</body>
+      <footer>
+        <span data-hi="केवल चर्चा का मसौदा। कानूनी सलाह या परिषद का निर्णय नहीं। कोई सरकारी संबद्धता नहीं है।"
+          >Discussion draft only. No legal advice, Council award or government affiliation.</span
+        ><a href="/docs" target="_blank" rel="noopener" data-hi="एपीआई विवरण →">API docs →</a>
+      </footer>
+    </main>
+  </body>
 </html>
