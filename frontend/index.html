@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MSME ODR — conciliation draft</title>
+  <link
+    href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css"
+    rel="stylesheet"
+  >
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-header no-print">
+    <div class="container py-3 d-flex flex-wrap justify-content-between align-items-end gap-3">
+      <div>
+        <p class="eyebrow mb-1">MSMED Act, 2006 · Sections 15, 16 and 18</p>
+        <h1 class="h3 mb-1">Delayed-payment conciliation draft</h1>
+        <p class="mb-0 header-lead">Upload a supplier invoice, review the statutory interest estimate, compare three settlement options, and draft a notice. Nothing here is a Council award.</p>
+      </div>
+      <a class="docs-link" href="/docs">API docs</a>
+    </div>
+  </header>
+
+  <main class="container py-4">
+    <section class="step-card no-print" aria-labelledby="step-upload">
+      <div class="step-kicker">Step 1</div>
+      <h2 id="step-upload" class="h4">Invoice</h2>
+      <form id="upload-form" class="row g-3 align-items-end">
+        <div class="col-12 col-lg-7">
+          <label class="form-label" for="invoice-file">PDF invoice</label>
+          <input class="form-control" id="invoice-file" name="file" type="file" accept="application/pdf,.pdf" required>
+        </div>
+        <div class="col-12 col-lg-5">
+          <div class="form-check mb-2">
+            <input class="form-check-input" id="written-agreement" type="checkbox">
+            <label class="form-check-label" for="written-agreement">Written agreement on record, even if the PDF does not say so</label>
+          </div>
+          <button class="btn btn-ink" id="upload-btn" type="submit">
+            <span class="spinner-border spinner-border-sm me-1 d-none" id="upload-spin" aria-hidden="true"></span>
+            <span id="upload-label">Read invoice</span>
+          </button>
+        </div>
+      </form>
+      <p class="form-error mt-3 d-none" id="upload-error" role="alert"></p>
+      <div class="d-none mt-4" id="upload-result">
+        <div class="row g-3">
+          <div class="col-12 col-lg-6">
+            <h3 class="h6 section-label">Extracted invoice</h3>
+            <dl class="fact-grid" id="invoice-facts"></dl>
+          </div>
+          <div class="col-12 col-lg-6">
+            <h3 class="h6 section-label">Section 16 interest</h3>
+            <dl class="fact-grid" id="interest-facts"></dl>
+          </div>
+        </div>
+        <p class="rule-applied mt-3" id="rule-applied"></p>
+      </div>
+    </section>
+
+    <section class="step-card no-print" aria-labelledby="step-analyze">
+      <div class="step-kicker">Step 2</div>
+      <h2 id="step-analyze" class="h4">Settlement options</h2>
+      <form id="analyze-form" class="row g-3">
+        <div class="col-12 col-md-6">
+          <label class="form-label" for="buyer-stance">Buyer stance <span class="optional">optional</span></label>
+          <textarea class="form-control" id="buyer-stance" rows="2" placeholder="What the buyer has said, if anything"></textarea>
+        </div>
+        <div class="col-12 col-md-6">
+          <label class="form-label" for="seller-stance">Supplier stance <span class="optional">optional</span></label>
+          <textarea class="form-control" id="seller-stance" rows="2" placeholder="What the supplier has said, if anything"></textarea>
+        </div>
+        <div class="col-6 col-md-3">
+          <label class="form-label" for="installments">Instalments</label>
+          <input class="form-control" id="installments" type="number" min="1" max="12" step="1" value="3" required>
+        </div>
+        <div class="col-12 col-md-9 d-flex align-items-end">
+          <button class="btn btn-ink" id="analyze-btn" type="submit" disabled>
+            <span class="spinner-border spinner-border-sm me-1 d-none" id="analyze-spin" aria-hidden="true"></span>
+            <span id="analyze-label">Compare options</span>
+          </button>
+        </div>
+      </form>
+      <p class="hint mb-0 mt-2">The API accepts 1–24 instalments. This demo sends 1–12. Empty stance fields are omitted.</p>
+      <p class="form-error mt-3 d-none" id="analyze-error" role="alert"></p>
+      <div class="d-none mt-4" id="analysis-result">
+        <div class="d-flex flex-wrap align-items-center gap-3 mb-3">
+          <p class="score mb-0"><span id="fairness-score"></span><span class="score-suffix">/100</span></p>
+          <span class="badge rounded-pill" id="risk-badge"></span>
+        </div>
+        <p id="analysis-summary"></p>
+        <div class="row g-3" id="option-cards"></div>
+      </div>
+    </section>
+
+    <section class="step-card" aria-labelledby="step-notice">
+      <div class="no-print">
+        <div class="step-kicker">Step 3</div>
+        <h2 id="step-notice" class="h4">Conciliation notice</h2>
+        <form id="notice-form" class="row g-3 align-items-end">
+          <div class="col-12 col-md-4">
+            <label class="form-label" for="recipient-role">Recipient</label>
+            <select class="form-select" id="recipient-role">
+              <option value="buyer" selected>Buyer</option>
+              <option value="seller">Supplier file</option>
+              <option value="msefc">MSEFC</option>
+            </select>
+          </div>
+          <div class="col-12 col-md-4">
+            <label class="form-label" for="notice-format">Format</label>
+            <select class="form-select" id="notice-format">
+              <option value="markdown" selected>Markdown</option>
+              <option value="text">Plain text</option>
+              <option value="json">JSON</option>
+            </select>
+          </div>
+          <div class="col-12 col-md-4">
+            <button class="btn btn-ink" id="notice-btn" type="submit" disabled>
+              <span class="spinner-border spinner-border-sm me-1 d-none" id="notice-spin" aria-hidden="true"></span>
+              <span id="notice-label">Draft notice</span>
+            </button>
+          </div>
+        </form>
+        <p class="hint mb-0 mt-2">Choose one settlement card first. Draft again after changing the recipient or the format.</p>
+        <p class="form-error mt-3 d-none" id="notice-error" role="alert"></p>
+      </div>
+
+      <article class="d-none mt-4" id="notice-sheet">
+        <header class="notice-head">
+          <p class="eyebrow mb-1" id="notice-meta"></p>
+          <h3 class="h5" id="notice-subject"></h3>
+        </header>
+        <div id="notice-body"></div>
+        <h3 class="h6 section-label mt-4">Disclaimer</h3>
+        <p class="disclaimer" id="notice-disclaimer"></p>
+        <h3 class="h6 section-label">Cited rules</h3>
+        <div id="cited-rules"></div>
+        <div class="d-flex flex-wrap gap-2 mt-3 no-print">
+          <button class="btn btn-outline-ink" id="copy-btn" type="button">Copy to clipboard</button>
+          <button class="btn btn-outline-ink" id="download-btn" type="button">Download notice</button>
+          <button class="btn btn-outline-ink" id="print-btn" type="button">Print / Save as PDF</button>
+          <span class="copy-status" id="copy-status" role="status"></span>
+        </div>
+      </article>
+    </section>
+  </main>
+
+  <footer class="site-footer no-print">
+    <div class="container py-3 d-flex flex-wrap justify-content-between gap-2">
+      <span>Draft discussion aid. Not legal advice and not an MSEFC award.</span>
+      <span>API <code id="api-base-label"></code></span>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
+
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.schemas import (
     CaseUploadResponse,
@@ -28,13 +33,43 @@ app = FastAPI(
     ),
 )
 
+_FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+
+
+def _allowed_origins() -> list[str]:
+    """Read ALLOWED_ORIGINS. `*` (the default) allows any browser origin.
+
+    The API does not use cookies, so credentialed CORS is left off. Browsers
+    reject Access-Control-Allow-Origin: * together with credentials.
+    """
+    raw = os.getenv("ALLOWED_ORIGINS", "*").strip()
+    if not raw or raw == "*":
+        return ["*"]
+    origins = [part.strip() for part in raw.split(",") if part.strip()]
+    if not origins or "*" in origins:
+        return ["*"]
+    return origins
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
-    allow_credentials=True,
+    allow_origins=_allowed_origins(),
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.get("/")
+def root() -> dict[str, str]:
+    return {
+        "name": "MSME Online Dispute Resolution API",
+        "status": "ok",
+        "version": app.version,
+        "health": "/health",
+        "docs": "/docs",
+        "ui": "/ui",
+    }
 
 
 @app.get("/health")
@@ -102,3 +137,15 @@ def generate_notice(payload: NoticeGenerateRequest) -> NoticeGenerateResponse:
         return build_notice(payload)
     except UnknownOptionError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.get("/ui", include_in_schema=False)
+def ui_page() -> FileResponse:
+    return FileResponse(_FRONTEND_DIR / "index.html")
+
+
+app.mount(
+    "/ui",
+    StaticFiles(directory=_FRONTEND_DIR, html=True),
+    name="ui",
+)
