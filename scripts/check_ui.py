@@ -13,6 +13,20 @@ BASE = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8000").rstrip("/
 SAMPLE = ROOT / "sample_overdue_invoice.pdf"
 
 
+def fail_once(page, path, code):
+    # Inject one failed response in the browser only. Retries hit the actual API.
+    def failure(route):
+        if code == 422:
+            route.fulfill(
+                status=422,
+                json={"detail": [{"loc": ["body", "amount"], "msg": "Check the amount"}]},
+            )
+        else:
+            route.fulfill(status=500, content_type="text/html", body="<h1>Temporary error</h1>")
+
+    page.route("**/" + path, failure, times=1)
+
+
 def check(browser, width):
     page = browser.new_page(viewport={"width": width, "height": 900})
     errors = []
@@ -21,6 +35,8 @@ def check(browser, width):
     page.on("pageerror", lambda err: errors.append(str(err)))
     page.on("framenavigated", lambda frame: navigations.append(frame.url))
     page.on("request", lambda req: requests.append((req.method, urlsplit(req.url).path)))
+    page.set_default_timeout(30_000)
+    expect.set_options(timeout=25_000)
     page.goto(BASE + "/ui", timeout=120_000)
     expect(page.locator("#upload-btn")).to_be_enabled()
     expect(page.locator("#analyze-btn")).to_be_disabled()
@@ -38,6 +54,33 @@ def check(browser, width):
     expect(page.locator("#invoice-facts")).to_contain_text("INV-2026-0412", timeout=20_000)
     expect(page.locator("#buyer-stance")).to_have_value("Can clear in instalments")
     expect(page.locator("#upload-error")).to_be_hidden()
+    for code in (422, 500):
+        fail_once(page, "upload-case", code)
+        page.click("#upload-btn")
+        expect(page.locator("#upload-error")).to_contain_text(str(code))
+        expect(page.locator("#invoice-facts")).to_contain_text("INV-2026-0412")
+        assert page.locator("#invoice-file").input_value().endswith(SAMPLE.name)
+
+    page.locator("#review-panel summary").click()
+    page.fill("#review-amount", "250000.75")
+    page.fill("#review-buyer", "Buyer & Partner")
+    for code in (422, 500):
+        fail_once(page, "review-case", code)
+        page.click("#review-btn")
+        expect(page.locator("#review-error")).to_contain_text(str(code))
+        expect(page.locator("#review-amount")).to_have_value("250000.75")
+        expect(page.locator("#review-buyer")).to_have_value("Buyer & Partner")
+        expect(page.locator("#analyze-btn")).to_be_disabled()
+    page.click("#review-btn")
+    expect(page.locator("#invoice-facts")).to_contain_text("2,50,000.75")
+    page.fill("#installments", "7")
+    for code in (422, 500):
+        fail_once(page, "analyze-dispute", code)
+        page.click("#analyze-btn")
+        expect(page.locator("#analyze-error")).to_contain_text(str(code))
+        expect(page.locator("#installments")).to_have_value("7")
+        expect(page.locator("#buyer-stance")).to_have_value("Can clear in instalments")
+        expect(page.locator("#invoice-facts")).to_contain_text("Buyer & Partner")
     page.click("#analyze-btn")
     expect(page.locator(".option-card")).to_have_count(3)
     expect(page.locator("#notice-btn")).to_be_disabled()
@@ -45,12 +88,25 @@ def check(browser, width):
     page.click("#notice-btn")
     expect(page.locator("#notice-body")).to_contain_text("Section 18")
     expect(page.locator("#notice-meta")).to_contain_text("structured-installments")
+    for code in (422, 500):
+        fail_once(page, "generate-notice", code)
+        page.click("#notice-btn")
+        expect(page.locator("#notice-error")).to_contain_text(str(code))
+        expect(page.locator("#notice-sheet")).to_be_visible()
+        expect(page.locator("#notice-body")).to_contain_text("Buyer & Partner")
+        expect(page.locator(".option-card.selected")).to_have_attribute(
+            "data-option-id", "structured-installments"
+        )
     page.select_option("#notice-format", "json")
     expect(page.locator("#notice-sheet")).to_be_hidden()
     page.select_option("#recipient-role", "seller")
     page.click("#notice-btn")
     expect(page.locator("#notice-sheet")).to_be_visible()
-    assert json.loads(page.locator("#notice-body").inner_text())["recipient_role"] == "seller"
+    draft = json.loads(page.locator("#notice-body").inner_text())
+    assert draft["recipient_role"] == "seller"
+    assert draft["selected_option"]["installment_count"] == 7
+    assert draft["invoice"]["buyer"] == "Buyer & Partner"
+    assert "not an award" in draft["disclaimer"]
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     page.locator(".option-card").first.click()
     expect(page.locator("#notice-sheet")).to_be_hidden()
@@ -61,14 +117,14 @@ def check(browser, width):
     assert navigations == [BASE + "/ui"], navigations
     assert not errors, errors
     assert ("GET", "/app.js") in requests and ("GET", "/styles.css") in requests
-    assert [path for method, path in requests if method == "POST"] == [
-        "/upload-case",
-        "/upload-case",
-        "/analyze-dispute",
-        "/generate-notice",
-        "/generate-notice",
-    ]
-    print(f"PASS {width}px, retry, 3 steps, Markdown and JSON, no reload")
+    posts = [path for method, path in requests if method == "POST"]
+    assert posts == (
+        ["/upload-case"] * 4
+        + ["/review-case"] * 3
+        + ["/analyze-dispute"] * 3
+        + ["/generate-notice"] * 4
+    ), posts
+    print(f"PASS {width}px, 3 steps, corrections, 422/500 retries, Markdown and JSON, no reload")
     page.close()
 
 

@@ -297,3 +297,8 @@ h1, h2, h3, h4, p { margin: 0 0 0.85rem; }
 .text-bg-danger { background: #ffded9; }
 .option-card.selected { background: #eaf8f1; }
 :focus-visible { outline: 3px solid #3578b2; outline-offset: 3px; }
+
+#review-panel summary { color: var(--pine-dark); cursor: pointer; font-weight: 600; }
+#review-panel[open] summary { margin-bottom: .75rem; }
+#extraction-notes:not(:empty) { border-left: 3px solid #a26010; padding-left: .8rem; }
+#review-form input { min-width: 0; }

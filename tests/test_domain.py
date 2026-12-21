@@ -98,9 +98,7 @@ def test_score_split_schedule_and_rounding():
     )
 
 
-@pytest.mark.parametrize(
-    "value", ["-100", "1,2,3", "0", "1.234", "USD 123", "100\nBalance Due: 80"]
-)
+@pytest.mark.parametrize("value", ["-100", "1,2,3", "0", "1.234", "USD 123", "100\nBalance Due: 0"])
 def test_invalid_amounts(value):
     with pytest.raises(ValueError):
         parse_invoice_text(f"Supplier: A\nBuyer: B\nInvoice Date: 12/05/2026\nTotal: {value}")

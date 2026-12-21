@@ -17,8 +17,16 @@ Name = Annotated[str, Field(min_length=1, max_length=200, pattern=r"^[^\x00-\x1f
 
 
 class InvoiceData(Model):
-    seller: Name
-    buyer: Name
+    seller: Name | None = None
+    buyer: Name | None = None
+    seller_gstin: str | None = Field(default=None, pattern=r"^[0-9A-Z]{15}$")
+    buyer_gstin: str | None = Field(default=None, pattern=r"^[0-9A-Z]{15}$")
+    gstin_hints: list[Annotated[str, Field(pattern=r"^[0-9A-Z]{15}$")]] = Field(
+        default_factory=list, max_length=20
+    )
+    udyam_number: str | None = Field(default=None, pattern=r"^UDYAM-[A-Z]{2}-[0-9]{2}-[0-9]{7}$")
+    amount_source: str = Field(default="entered amount", max_length=60)
+    extraction_notes: list[str] = Field(default_factory=list, max_length=10)
     invoice_number: Name | None = None
     invoice_date: CaseDate | None = None
     acceptance_date: CaseDate | None = None
@@ -27,6 +35,11 @@ class InvoiceData(Model):
     currency: Literal["INR"] = "INR"
     has_written_agreement: bool = False
     raw_text_preview: str = Field(default="", max_length=503)
+
+    @field_validator("seller", "buyer", "invoice_number", mode="before")
+    @classmethod
+    def clean_names(cls, value):
+        return (value.strip() or None) if isinstance(value, str) else value
 
     @field_validator("amount")
     @classmethod
@@ -59,7 +72,7 @@ class RuleSnippet(Model):
 class CaseUploadResponse(Model):
     filename: str
     extracted_data: InvoiceData
-    interest_breakdown: InterestBreakdown
+    interest_breakdown: InterestBreakdown | None
     relevant_rules: list[RuleSnippet]
 
 
@@ -80,6 +93,7 @@ class SettlementOption(Model):
     strategy: str
     principal_payable: float
     interest_payable: float
+    interest_forgone: float = Field(ge=0)
     total_payable: float
     installment_count: int = Field(ge=1, le=24)
     estimated_timeline_days: int

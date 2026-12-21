@@ -17,6 +17,8 @@ from app.schemas import (
     CaseUploadResponse,
     DisputeAnalysisResponse,
     DisputeAnalyzeRequest,
+    InterestBreakdown,
+    InvoiceData,
     NoticeGenerateRequest,
     NoticeGenerateResponse,
 )
@@ -28,7 +30,7 @@ from app.services.settlement import analyze_settlement
 
 app = FastAPI(
     title="MSME Online Dispute Resolution API",
-    version="0.4.0",
+    version="0.5.0",
     description="Estimate delayed payment interest, compare offers and draft a conciliation notice.",
 )
 
@@ -134,11 +136,16 @@ def upload_case(
             invoice.has_written_agreement = True
         if acceptance_date:
             invoice.acceptance_date = acceptance_date
-        breakdown = calculate_interest(invoice)
     except ReaderBusyError as exc:
         raise HTTPException(503, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+    # Preserve successful extraction when the statutory clock cannot be established.
+    try:
+        breakdown = calculate_interest(invoice)
+    except ValueError as exc:
+        invoice.extraction_notes.append(str(exc))
+        breakdown = None
     return CaseUploadResponse(
         filename=filename,
         extracted_data=invoice,
@@ -147,6 +154,15 @@ def upload_case(
             "Section 15 payment deadline Section 16 interest Section 18 conciliation"
         ),
     )
+
+
+@app.post("/review-case")
+def review_case(invoice: InvoiceData) -> InterestBreakdown:
+    """Recalculate from reviewed fields without another file transfer."""
+    try:
+        return calculate_interest(invoice)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 def _verify_case(payload: CaseInput) -> None:
@@ -169,6 +185,8 @@ def analyze_dispute(payload: DisputeAnalyzeRequest) -> DisputeAnalysisResponse:
 
 @app.post("/generate-notice")
 def generate_notice(payload: NoticeGenerateRequest) -> NoticeGenerateResponse:
+    if not payload.extracted_data.seller or not payload.extracted_data.buyer:
+        raise HTTPException(422, "Enter the supplier and buyer names in Step 1 before drafting.")
     structured = next(
         (
             option

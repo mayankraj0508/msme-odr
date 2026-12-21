@@ -97,24 +97,29 @@ def _packet(
     breakdown = request.interest_breakdown
     analysis = request.analysis
     currency = invoice.currency
+    request_text = (
+        "We request conciliation under Section 18 regarding the disputed payment below. "
+        "The parties should supply the invoice, delivery records and correspondence."
+        if request.recipient_role == "msefc"
+        else "Please review the invoice, delivery records and proposed terms. Confirm the unpaid amount "
+        "or identify disputed items in writing and propose a date for conciliation."
+    )
+    if not breakdown.days_overdue:
+        request_text = "The payment deadline has not passed. This is a preview only. No overdue payment is claimed."
     return {
         "subject": subject,
         "case_id": case_id,
         "invoice_number": invoice.invoice_number,
         "recipient_role": request.recipient_role,
         "addressee": _addressee(request.recipient_role, invoice),
-        "request": (
-            "Please review the invoice, delivery records and proposed terms. Confirm the unpaid amount "
-            "or identify disputed items in writing and propose a date for conciliation. "
-            "If conciliation fails, the Council may arbitrate or refer the dispute for arbitration."
-        ),
+        "request": request_text,
         "statute": (
             "Draft prepared under Sections 15, 16, and 18 of the Micro, Small and "
             "Medium Enterprises Development Act, 2006. Section 15 is the payment date. "
             "Section 16 is the interest already calculated in the breakdown. Section 18 "
             "is the conciliation reference to the Micro and Small Enterprises Facilitation "
             "Council. This draft is the discussion paper for that conciliation. It is not "
-            "the Council's decision."
+            "the Council's decision. If conciliation fails, the Council may arbitrate or refer the dispute for arbitration."
         ),
         "invoice": {
             "seller": invoice.seller,
@@ -122,6 +127,7 @@ def _packet(
             "invoice_number": _text(invoice.invoice_number),
             "invoice_date": _date_text(invoice.invoice_date),
             "due_date": _date_text(invoice.due_date),
+            "acceptance_date": _date_text(invoice.acceptance_date),
             "amount": _money(invoice.amount, currency),
             "currency": currency,
             "has_written_agreement": invoice.has_written_agreement,
@@ -166,6 +172,7 @@ def _option_fields(option: SettlementOption, currency: str) -> dict:
         "estimated_timeline_days": option.estimated_timeline_days,
         "schedule": option.schedule,
         "fairness_score": option.fairness_score,
+        "interest_forgone": _money(option.interest_forgone, currency),
         "rationale": option.rationale,
     }
 
@@ -224,6 +231,7 @@ def _render_markdown(packet: dict) -> str:
         f"- Supplier: {invoice['seller']}",
         f"- Buyer: {invoice['buyer']}",
         f"- Invoice date: {invoice['invoice_date']}",
+        f"- Acceptance or deemed acceptance date: {invoice['acceptance_date']}",
         f"- Due date on the invoice: {invoice['due_date']}",
         f"- Invoice amount: {invoice['amount']}",
         f"- Written agreement on record: {'yes' if invoice['has_written_agreement'] else 'no'}",
@@ -231,6 +239,8 @@ def _render_markdown(packet: dict) -> str:
         "## Section 16 interest estimate",
         "",
         f"- Principal: {interest['principal']}",
+        f"- Payment deadline: {interest['payment_deadline']}",
+        f"- Estimated through: {interest['as_of']}",
         f"- Days overdue: {interest['days_overdue']}",
         f"- Annual interest rate (percent): {interest['annual_interest_rate_percent']}",
         f"- Accrued interest: {interest['accrued_interest']}",
@@ -297,6 +307,7 @@ def _option_lines(option: dict) -> list[str]:
         f"- Strategy: {option['strategy']}",
         f"- Principal payable: {option['principal_payable']}",
         f"- Interest payable: {option['interest_payable']}",
+        f"- Interest forgone: {option['interest_forgone']}",
         f"- Total payable: {option['total_payable']}",
         f"- Schedule: {option['schedule']}",
         f"- Interest balance score: {option['fairness_score']}/100",

@@ -18,11 +18,18 @@ On Windows PowerShell activate with `.\.venv\Scripts\Activate.ps1`. Open [the UI
 ## API and input contract
 
 - `GET /` returns the API version and links. `GET /health` returns `{"status":"ok"}`. See `/docs` for interactive schemas.
-- `POST /upload-case` takes multipart field `file`. Use a text PDF up to 5 MiB, 20 pages and 100,000 extracted characters. Use separate labelled lines for supplier, buyer, invoice date, invoice number, total amount, and any acceptance date or written terms. ISO and Indian day-first numeric dates are supported. An explicit "Written Agreement: Yes" or `?has_written_agreement=true` confirms written terms. A printed due date alone does not. Pass `acceptance_date=YYYY-MM-DD` to override the PDF. Check every extracted value.
+- `POST /upload-case` takes multipart field `file`. Use a text PDF up to 5 MiB, 20 pages and 100,000 extracted characters. Label the parties, invoice number, dates, total and any written terms. Wrapped totals, ISO, day-first dates and month names are supported. An explicit "Written Agreement: Yes" or `?has_written_agreement=true` confirms written terms. A printed due date alone does not. Pass `acceptance_date=YYYY-MM-DD` to override the PDF. Check every extracted value.
+- `POST /review-case` accepts the corrected `extracted_data` object and returns a fresh interest breakdown. If the upload returns a null breakdown, fill the missing or inconsistent dates in Step 1 before continuing. The UI retains the uploaded case and uses this endpoint without retransmitting the PDF or raw preview.
 - `POST /analyze-dispute` takes the resulting `extracted_data`, `interest_breakdown` and optional `installments` (integer 1–24, default 3). Optional API stance fields are accepted for compatibility and ignored. UI notes stay in the current tab. The result includes all three offers, explanations, scores and local rule summaries. Retrieval scores represent text similarity only.
-- `POST /generate-notice` takes those same invoice and breakdown fields plus the full `analysis` from step two. Choose `selected_option_id`, `recipient_role` (buyer, seller, msefc) and `format` (markdown, text, json). Defaults are highest score with display order breaking ties, buyer and Markdown. The UI requires explicit selection. Print or save as PDF via the browser.
-- Both later steps validate calculations against the supplied as-of date and current rate. The notice step also verifies the offers, rule text and scores. This checks internal consistency, not document authenticity. Re-upload old v0.3 responses or cases affected by a configuration change.
-- JSON errors use `detail`. HTTP 400 indicates malformed input, 413 a size limit, 422 unreadable or inconsistent data, 503 a busy reader and 500 an unexpected failure. OCR, password removal and manual correction are outside this app. It accepts one fully unpaid INR invoice, assumes INR if unmarked, and cannot interpret arbitrary layouts, multiple deliveries, credit notes, prior payments or exchange rates reliably.
+- `POST /generate-notice` takes those same invoice and breakdown fields plus the full `analysis` from step two. Choose `selected_option_id`, `recipient_role` (buyer, seller, msefc) and `format` (markdown, text, json). Defaults are highest score with display order breaking ties, buyer and Markdown. The UI requires explicit selection. Supply both party names before drafting. Print or save as PDF via the browser.
+- Both later steps validate calculations against the supplied as-of date and current rate. The notice step also verifies the offers, rule text and scores. This checks internal consistency, not document authenticity. Recalculate older responses if the schema or rate changes. Version 0.5 adds interest_forgone to the options.
+- JSON errors use `detail`. HTTP 400 indicates malformed input, 413 a size limit, 422 unreadable or inconsistent data, 503 a busy reader and 500 an unexpected failure. OCR and password removal are outside this app. It accepts one fully unpaid INR invoice, assumes INR if unmarked, and cannot interpret arbitrary layouts, multiple deliveries, credit notes, prior payments or exchange rates reliably.
+
+### How extraction works
+
+The parser validates complete currency fields with Indian or international grouping and up to two decimals. It accepts INR, Rs., ₹ and unmarked labelled totals. A label, currency and number can span multiple lines. Principal and outstanding balances take precedence over net payable amounts, then invoice or grand totals, then generic totals, amount fields and isolated currency values. The last equally ranked candidate wins. The response exposes `amount_source` and `extraction_notes` for review. Identifiers, tax rows and ambiguous bare numbers are excluded from the fallback. A zero outstanding balance or a missing positive principal returns HTTP 422. Multiple invoice numbers require separate uploads.
+
+Check the source, names, GSTIN and Udyam hints before using the estimate. Hints are pattern matches without registry verification and are excluded from notices. The UI can correct the principal, invoice number, names, dates and written agreement flag. Corrections invalidate previous offers and drafts. Multiple dates for the same field prompt review. If no usable date anchors the estimate, extraction still succeeds and the breakdown stays null. The API checks the financial figures again at each subsequent step. No upload authenticates the invoice or establishes a payment history.
 
 ### Reproduce a complete request
 
@@ -48,7 +55,7 @@ PY
 
 Refer to the MSMED Act 2006, Sections 2(b), 15, 16, 17 and 18. The bundled notes are summaries. Verify the effective legislation, applicable RBI bank rates and facts for each case.
 
-**Section 15.** Let A be the day of acceptance or deemed acceptance. Without a timely written objection, check the actual delivery or service date. Where an objection was made in writing within 15 days, verify when the supplier removed it. The app uses the supplied date, then the labelled acceptance date, then the invoice date as an explicit proxy. If none exists it rejects the estimate.
+**Section 15.** Let A be the day of acceptance or deemed acceptance. Without a timely written objection, check the actual delivery or service date. Where an objection was made in writing within 15 days, verify when the supplier removed it. The app uses the supplied date, then the labelled acceptance date, then the invoice date as an explicit proxy. If none exists, the calculation waits for a correction.
 
 - Without confirmed written payment terms, deadline D = A + 15 days. The appointed day is the next day.
 - With written terms, D = min(agreed due date, A + 45 days). A missing written due date uses the 45-day outer limit as a labelled assumption. Confirm the actual agreement. A written due date before acceptance is rejected.
@@ -92,7 +99,7 @@ ruff check app scripts tests
 node --check frontend/app.js
 ```
 
-Expect 38 passing tests, two PASS lines, no Ruff findings and no Node output. With a server running, check real Chromium at desktop and mobile widths.
+Expect 114 passing tests, two PASS lines, no Ruff findings and no Node output. With a server running, check real Chromium at desktop and mobile widths.
 
 ```sh
 python -m pip install playwright
@@ -100,14 +107,14 @@ python -m playwright install chromium
 python scripts/check_ui.py http://127.0.0.1:8000
 ```
 
-Alternatively set `CHROMIUM_PATH` to an installed Chromium executable. Expect PASS lines at 1280px and 390px covering failed upload and retry, comparison, keyboard selection, Markdown and JSON, with one page navigation.
+Alternatively set `CHROMIUM_PATH` to an installed Chromium executable. Expect PASS lines at 1280px and 390px covering failed upload, 422 and 500 retries at all steps, field corrections, comparison, keyboard selection, Markdown and JSON, with one page navigation.
 
 ## Render checklist
 
 1. Connect `mayankraj0508/msme-odr` branch `main` at the repository root. Apply `render.yaml` or confirm the existing service has equivalent settings. Verify the deployed commit in the Render dashboard. An existing manual service may ignore Blueprint changes.
 2. Build with `pip install -r requirements.txt` on Python 3.12.14. Start with `uvicorn app.main:app --host 0.0.0.0 --port $PORT`. The Procfile uses the same command. Set the health path to `/health`.
 3. Set `RBI_BANK_RATE_PERCENT` to a verified value before relying on estimates. Leave `ALLOWED_ORIGINS` empty for same-origin use or supply comma-separated exact browser origins. The Blueprint lists `https://msme-odr.onrender.com`. Avoid wildcard access. Local overrides can go in an untracked `.env` file.
-4. After a successful build and deploy, run the checks below. Expect HTTP 200 throughout, JS and CSS media types, version 0.4.0 and both browser PASS lines. Allow for a cold start.
+4. After a successful build and deploy, run the checks below. Expect HTTP 200 throughout, JS and CSS media types, version 0.5.0 and both browser PASS lines. Allow for a cold start.
 
 ```sh
 base=https://msme-odr.onrender.com

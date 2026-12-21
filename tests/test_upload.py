@@ -44,11 +44,8 @@ def upload(content, name="invoice.pdf", **params):
         (b"%PDF-invalid", 422, "PDF"),
         (pdf(""), 422, "OCR"),
         (pdf("Tax invoice"), 422, "amount"),
-        (pdf("Total: 123"), 422, "supplier"),
         (pdf(INVOICE, locked=True), 422, "password"),
         (pdf(INVOICE, pages=21), 422, "20 pages"),
-        (pdf(INVOICE.replace("2026-05-01", "31/02/2026")), 422, "date"),
-        (pdf(INVOICE.replace("Invoice Date:", "Other:")), 422, "acceptance"),
         (b"%PDF-" + b"x" * MAX_FILE, 413, "5 MiB"),
         (b"x" * (MAX_FILE + 65537), 413, "5 MiB"),
     ],
@@ -102,7 +99,10 @@ def test_acceptance_override_and_integrity():
 
 def test_ambiguous_input_and_explicit_written_terms():
     assert upload(pdf(INVOICE + "\nInvoice No: INV-02")).status_code == 422
-    assert upload(pdf(INVOICE + "\nInvoice Date: 2026-05-04")).status_code == 422
+    conflict = upload(pdf(INVOICE + "\nInvoice Date: 2026-05-04")).json()
+    assert conflict["interest_breakdown"] is None
+    assert conflict["extracted_data"]["invoice_date"] is None
+    assert any("Conflicting" in note for note in conflict["extracted_data"]["extraction_notes"])
     implicit = pdf(INVOICE.replace("Written Agreement: Yes", "Acceptance Date: 02/05/2026"))
     result = upload(implicit).json()
     assert result["interest_breakdown"]["payment_deadline"] == "2026-05-17"
@@ -127,3 +127,128 @@ def test_reader_busy_and_unexpected_failure(monkeypatch):
         response = quiet.post("/upload-case", files={"file": ("test.pdf", pdf(INVOICE))})
         assert response.status_code == 500
         assert "private" not in response.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Total: 123",
+        INVOICE.replace("2026-05-01", "31/02/2026"),
+        INVOICE.replace("Invoice Date:", "Other:"),
+    ],
+)
+def test_recover_incomplete_invoice_without_reupload(text):
+    response = upload(pdf(text))
+    assert response.status_code == 200
+    result = response.json()
+    invoice = result["extracted_data"]
+    assert invoice["amount"] > 0
+    assert result["interest_breakdown"] is None
+    assert any("acceptance" in note for note in invoice["extraction_notes"])
+    assert client.post("/review-case", json=invoice).status_code == 422
+    invoice.update(seller="A & Co", buyer="Buyer Ltd", acceptance_date="2026-05-01")
+    reviewed = client.post("/review-case", json=invoice)
+    assert reviewed.status_code == 200
+    case = {"extracted_data": invoice, "interest_breakdown": reviewed.json()}
+    analysis = client.post("/analyze-dispute", json=case).json()
+    assert len(analysis["settlement_options"]) == 3
+    for option in analysis["settlement_options"]:
+        notice = client.post(
+            "/generate-notice",
+            json={
+                **case,
+                "analysis": analysis,
+                "selected_option_id": option["id"],
+            },
+        ).json()
+        assert notice["selected_option_id"] == option["id"]
+        assert "2026-05-01" in notice["body"]
+        assert "not an award" in notice["body"]
+        assert "Interest forgone" in notice["body"]
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        "Invoice Amount: Rs. 2,50,000.50",
+        "Principal Amount: INR 250000.50",
+        "Grand Total: 2,50,000.5",
+        "Invoice Total: 250,000.50",
+        "Net Payable: Rs 2,50,000.50/-",
+        "Invoice\nAmount:\nINR\n2,50,\n000.50",
+        "Grand Total (INR)\n2,50,000.50",
+    ],
+)
+def test_pdf_amount_layouts(row):
+    response = upload(pdf("Invoice Date: 01-05-2026\nHSN/SAC: 998313\nCGST: INR 99,000\n" + row))
+    assert response.status_code == 200
+    assert response.json()["interest_breakdown"]["principal"] == 250000.50
+
+
+def test_embedded_rupee_glyph_and_registration_hints():
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        page.insert_htmlbox(
+            page.rect,
+            """Supplier Name: Mithila Works<br>
+            GSTIN: 10ABCDE1234F1Z5<br>Udyam: UDYAM-BR-05-0012345<br>
+            Bill To:<br>Kalinga Supplies Pvt Ltd<br>GSTIN/UIN: 21AABCK1234F1Z5<br>
+            Date of Invoice: 1st May 2026<br>Due Date: 15-Jun-2026<br>
+            Deemed Acceptance Date: 02/05/2026<br>Written Agreement: Yes<br>
+            Total: ₹1,23,45,678.90""",
+        )
+        assert "₹" in page.get_text()
+        response = upload(doc.tobytes())
+    assert response.status_code == 200
+    data = response.json()["extracted_data"]
+    assert (data["seller"], data["buyer"]) == ("Mithila Works", "Kalinga Supplies Pvt Ltd")
+    assert data["udyam_number"] == "UDYAM-BR-05-0012345"
+    assert data["seller_gstin"] == "10ABCDE1234F1Z5"
+    assert data["buyer_gstin"] == "21AABCK1234F1Z5"
+    assert data["amount"] == 12345678.90
+    assert response.json()["interest_breakdown"]["payment_deadline"] == "2026-06-15"
+
+
+@pytest.mark.parametrize(
+    "noise",
+    [
+        "HSN/SAC: 998314\nPin Code: 110020\nPhone: 9876543210",
+        "GSTIN: 21AABCK1234F1Z5\nIGST Amount: INR 18,000\nTotal Tax: Rs. 18,000",
+        "CGST @ 9%\nINR 9,000.00\nSGST @ 9%\nRs. 9,000",
+        "Taxable Amount: 100000\nCGST\nAmount: 9000\nSGST\nTotal: 9000",
+        "HSN/SAC | 998313 | CGST | INR 900.00",
+        "Invoice Total: 0\nGST Amount: INR 450",
+        "Invoice Amount: Rs. -10.50\nMobile: 9876543210",
+    ],
+)
+def test_metadata_and_tax_only_pdf_has_no_principal(noise):
+    result = upload(pdf("Invoice Date: 01-05-2026\n" + noise))
+    assert result.status_code == 422
+    assert "positive INR invoice amount" in result.json()["detail"]
+
+
+def test_missing_names_allow_comparison_but_not_an_unaddressed_draft():
+    result = upload(pdf("Invoice Date: 02/05/2026\nInvoice Total: INR 12,345.67")).json()
+    case = {key: result[key] for key in ("extracted_data", "interest_breakdown")}
+    analysis = client.post("/analyze-dispute", json=case)
+    assert analysis.status_code == 200
+    draft = client.post("/generate-notice", json={**case, "analysis": analysis.json()})
+    assert draft.status_code == 422 and "supplier and buyer" in draft.json()["detail"]
+
+
+def test_no_early_collection_request_or_implied_award():
+    result = upload(pdf("Supplier: A\nBuyer: B\nInvoice Date: 01/01/2099\nTotal: INR 100")).json()
+    case = {key: result[key] for key in ("extracted_data", "interest_breakdown")}
+    analysis = client.post("/analyze-dispute", json=case).json()
+    draft = client.post(
+        "/generate-notice",
+        json={
+            **case,
+            "analysis": analysis,
+            "recipient_role": "msefc",
+            "selected_option_id": "msefc-samadhaan",
+        },
+    ).json()
+    assert "preview only" in draft["body"]
+    assert "not an award" in draft["body"]
+    assert "We request conciliation" not in draft["body"]

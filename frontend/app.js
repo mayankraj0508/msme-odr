@@ -5,6 +5,8 @@ const state = {
   analysis: null,
   selectedOptionId: null,
   notice: null,
+  pendingUpload: false,
+  pendingReview: false,
 };
 
 function money(amount, currency) {
@@ -64,17 +66,18 @@ async function errorMessage(response) {
   } catch (_error) {
     detail = response.statusText || "Request failed";
   }
-  return `The API returned ${response.status}. ${detail}`;
+  const retry = response.status >= 500 ? " Your entries are preserved. Retry this step in a moment." : "";
+  return `The API returned ${response.status}. ${detail}${retry}`;
 }
 
-async function postJson(path, body) {
+async function post(path, body) {
   let response;
   try {
     response = await fetch(`${API_BASE_URL}${path}`, {
       method: "POST",
       signal: AbortSignal.timeout(90000),
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      headers: body instanceof FormData ? {} : { "Content-Type": "application/json" },
+      body: body instanceof FormData ? body : JSON.stringify(body),
     });
   } catch (_error) {
     throw new Error("Network error or timeout. Check your connection and try again.");
@@ -82,7 +85,11 @@ async function postJson(path, body) {
   if (!response.ok) {
     throw new Error(await errorMessage(response));
   }
-  return response.json();
+  try {
+    return await response.json();
+  } catch {
+    throw new Error("The server returned an unreadable response. Retry this step.");
+  }
 }
 
 function fillFacts(targetId, rows) {
@@ -101,15 +108,21 @@ function renderUpload(payload) {
   const invoice = payload.extracted_data;
   const interest = payload.interest_breakdown;
   fillFacts("invoice-facts", [
-    ["Supplier", invoice.seller],
-    ["Buyer", invoice.buyer],
+    ["Supplier", invoice.seller || "Confirm below"],
+    ["Buyer", invoice.buyer || "Confirm below"],
+    ["Udyam hint", invoice.udyam_number || "Not found"],
+    ["Supplier GSTIN hint", invoice.seller_gstin || "Not found"],
+    ["Buyer GSTIN hint", invoice.buyer_gstin || "Not found"],
+    ["Other GSTIN hints", invoice.gstin_hints.filter(id => ![invoice.seller_gstin, invoice.buyer_gstin].includes(id)).join(", ") || "None"],
     ["Invoice number", invoice.invoice_number || "Not supplied"],
     ["Invoice date", invoice.invoice_date || "Not supplied"],
+    ["Acceptance date", invoice.acceptance_date || "Not supplied"],
+    ["Amount source", invoice.amount_source],
     ["Due date", invoice.due_date || "Not supplied"],
     ["Amount", money(invoice.amount, invoice.currency)],
     ["Written agreement", invoice.has_written_agreement ? "Yes" : "No"],
   ]);
-  fillFacts("interest-facts", [
+  fillFacts("interest-facts", interest ? [
     ["Estimate as of", interest.as_of],
     ["Payment deadline", interest.payment_deadline],
     ["Days overdue", String(interest.days_overdue)],
@@ -117,8 +130,11 @@ function renderUpload(payload) {
     ["Accrued interest", money(interest.accrued_interest, invoice.currency)],
     ["Total claim", money(interest.total_payable, invoice.currency)],
     ["Annual rate", `${interest.annual_interest_rate_percent}%`],
-  ]);
-  document.getElementById("rule-applied").textContent = interest.rule_applied;
+  ] : []);
+  document.getElementById("rule-applied").textContent = interest
+    ? interest.rule_applied
+    : "Interest is pending. Check the dates below and apply corrections.";
+  document.getElementById("extraction-notes").textContent = invoice.extraction_notes.join(" ");
   document.getElementById("upload-result").classList.remove("d-none");
 }
 
@@ -184,7 +200,7 @@ function selectOption(optionId) {
 
 function syncNoticeButton() {
   const button = document.getElementById("notice-btn");
-  const blocked = !state.analysis || !state.selectedOptionId;
+  const blocked = state.pendingReview || state.pendingUpload || !state.analysis || !state.selectedOptionId;
   button.dataset.blocked = blocked ? "true" : "false";
   if (button.getAttribute("aria-busy") !== "true") {
     button.disabled = blocked;
@@ -289,25 +305,9 @@ async function onUpload(event) {
   if (acceptance) query.set("acceptance_date", acceptance);
   setBusy("upload-btn", "upload-spin", "upload-label", true, "Reading…", "Read invoice");
   try {
-    let response;
-    try {
-      const suffix = query.size ? `?${query}` : "";
-      response = await fetch(`${API_BASE_URL}/upload-case${suffix}`, {
-        method: "POST", body, signal: AbortSignal.timeout(90000),
-      });
-    } catch (_error) {
-      throw new Error("Network error or timeout. Check your connection and try again.");
-    }
-    if (!response.ok) {
-      throw new Error(await errorMessage(response));
-    }
-    state.upload = await response.json();
-    clearAnalysis();
-    document.getElementById("case-status").textContent = "Reviewing " + state.upload.filename;
-    document.getElementById("analyze-btn").disabled = false;
-    document.getElementById("analyze-btn").dataset.blocked = "false";
-    syncNoticeButton();
-    renderUpload(state.upload);
+    const suffix = query.size ? "?" + query : "";
+    const upload = await post("/upload-case" + suffix, body);
+    acceptCase(upload);
   } catch (error) {
     showError("upload-error", error.message);
   } finally {
@@ -318,7 +318,7 @@ async function onUpload(event) {
 async function onAnalyze(event) {
   event.preventDefault();
   clearError("analyze-error");
-  if (!state.upload) {
+  if (!state.upload?.interest_breakdown || state.pendingUpload || state.pendingReview) {
     showError("analyze-error", "Read an invoice before comparing options.");
     return;
   }
@@ -334,7 +334,7 @@ async function onAnalyze(event) {
   };
   setBusy("analyze-btn", "analyze-spin", "analyze-label", true, "Comparing…", "Compare options");
   try {
-    state.analysis = await postJson("/analyze-dispute", payload);
+    state.analysis = await post("/analyze-dispute", payload);
     state.selectedOptionId = null;
     clearNotice();
     renderAnalysis(state.analysis);
@@ -348,8 +348,13 @@ async function onAnalyze(event) {
 async function onNotice(event) {
   event.preventDefault();
   clearError("notice-error");
-  if (!state.upload || !state.analysis || !state.selectedOptionId) {
+  if (state.pendingReview || state.pendingUpload || !state.analysis || !state.selectedOptionId) {
     showError("notice-error", "Choose a settlement option before drafting the notice.");
+    return;
+  }
+  if (!state.upload.extracted_data.seller || !state.upload.extracted_data.buyer) {
+    document.getElementById("review-panel").open = true;
+    showError("notice-error", "Enter both names in Step 1 and apply the corrections before drafting.");
     return;
   }
   const payload = {
@@ -362,7 +367,7 @@ async function onNotice(event) {
   };
   setBusy("notice-btn", "notice-spin", "notice-label", true, "Drafting…", "Draft notice");
   try {
-    state.notice = await postJson("/generate-notice", payload);
+    state.notice = await post("/generate-notice", payload);
     renderNotice(state.notice);
   } catch (error) {
     showError("notice-error", error.message);
@@ -413,17 +418,75 @@ function clearAnalysis() {
   syncNoticeButton();
 }
 
-function invoiceChanged() {
+const reviewFields = ["seller", "buyer", "invoice_number", "invoice_date", "acceptance_date", "due_date", "amount"];
+
+function acceptCase(upload) {
+  const invoice = upload.extracted_data;
+  // The raw preview can contain contact details and is unnecessary after extraction.
+  delete invoice.raw_text_preview;
+  renderUpload(upload);
+  state.upload = upload;
+  state.pendingReview = false;
+  state.pendingUpload = false;
+  clearAnalysis();
+  clearError("review-error");
+  document.getElementById("case-status").textContent = "Reviewing " + upload.filename;
+  for (const field of reviewFields) {
+    document.getElementById("review-" + field).value = invoice[field] ?? "";
+  }
+  document.getElementById("review-agreement").checked = invoice.has_written_agreement;
+  document.getElementById("review-panel").open = !upload.interest_breakdown || invoice.extraction_notes.length > 0;
+  document.getElementById("review-form").inert = false;
+  document.getElementById("review-btn").disabled = false;
+  const button = document.getElementById("analyze-btn");
+  button.disabled = !upload.interest_breakdown;
+  button.dataset.blocked = String(button.disabled);
+}
+
+async function onReview(event) {
+  event.preventDefault();
+  if (!state.upload || state.pendingUpload) return;
+  clearError("review-error");
+  const invoice = { ...state.upload.extracted_data, extraction_notes: [] };
+  for (const field of reviewFields) {
+    invoice[field] = document.getElementById("review-" + field).value.trim() || null;
+  }
+  invoice.amount = Number(invoice.amount);
+  if (invoice.amount !== state.upload.extracted_data.amount) invoice.amount_source = "entered amount";
+  invoice.has_written_agreement = document.getElementById("review-agreement").checked;
+  const button = document.getElementById("review-btn");
+  button.textContent = "Recalculating…";
+  document.querySelector("main").inert = true;
+  try {
+    const breakdown = await post("/review-case", invoice);
+    acceptCase({ ...state.upload, extracted_data: invoice, interest_breakdown: breakdown });
+  } catch (error) {
+    showError("review-error", error.message);
+  } finally {
+    document.querySelector("main").inert = false;
+    button.textContent = "Apply and recalculate";
+  }
+}
+
+function invoiceChanged(event) {
   if (!state.upload) return;
-  state.upload = null;
-  document.getElementById("case-status").textContent = "Invoice inputs changed. Read the invoice again to update the estimate.";
-  document.getElementById("upload-result").classList.add("d-none");
+  const upload = event.currentTarget.id === "upload-form";
+  state.pendingUpload = upload;
+  state.pendingReview = !upload;
+  // Keep the last successful extraction visible until its replacement succeeds.
+  document.getElementById("case-status").textContent =
+    "Showing the previous values for " + state.upload.filename +
+    (upload ? ". Read the new invoice to continue." : ". Apply your corrections to update the estimate.");
+  document.getElementById("review-form").inert = upload;
+  document.getElementById("review-btn").disabled = upload;
   document.getElementById("analyze-btn").disabled = true;
   clearAnalysis();
 }
 
 document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("upload-form").addEventListener("input", invoiceChanged);
+  document.getElementById("review-form").addEventListener("input", invoiceChanged);
+  document.getElementById("review-form").addEventListener("submit", onReview);
   document.getElementById("installments").addEventListener("input", clearAnalysis);
   document.getElementById("notice-form").addEventListener("change", clearNotice);
   document.getElementById("api-base-label").textContent = API_BASE_URL;

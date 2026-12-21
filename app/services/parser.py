@@ -6,6 +6,7 @@ import json
 import re
 import subprocess
 import sys
+import unicodedata
 from datetime import date
 from pathlib import Path
 from threading import Lock
@@ -13,6 +14,7 @@ from threading import Lock
 from pydantic import ValidationError
 
 from app.schemas import InvoiceData
+from app.services.amounts import extract_amount
 
 _READER = Path(__file__).with_name("pdf_text.py")
 _READER_LOCK = Lock()
@@ -45,18 +47,6 @@ _MONTHS = {
     "dec": 12,
     "december": 12,
 }
-
-_AMOUNT_LABELS = (
-    r"Invoice\s+Amount",
-    r"Amount\s+Payable",
-    r"Grand\s+Total",
-    r"Total\s+Amount",
-    r"Amount\s+Due",
-    r"Net\s+Payable",
-    r"Balance\s+Due",
-    r"Total",
-    r"Amount",
-)
 
 
 class ReaderBusyError(RuntimeError):
@@ -101,150 +91,191 @@ def parse_invoice_text(text: str) -> InvoiceData:
             "Run OCR first or export a PDF with selectable text."
         )
 
-    seller = _labeled_value(cleaned, r"Seller|Supplier|Billed\s+By")
-    buyer = _labeled_value(cleaned, r"Buyer|Customer|Bill\s+To|Billed\s+To")
-    invoice_number = _invoice_number(cleaned)
-    invoice_date = _labeled_date(cleaned, r"Invoice\s+Date|Bill\s+Date|Date\s+of\s+Invoice")
-    acceptance_date = _labeled_date(
-        cleaned, r"Acceptance Date|Deemed Acceptance Date|Date of Acceptance"
-    )
-    due_date = _labeled_date(cleaned, r"Due\s+Date|Payment\s+Due|Pay\s+By")
-    amount = _amount(cleaned)
-    if amount is None:
-        raise ValueError(
-            "Could not find an invoice amount. Include a line such as "
-            "'Invoice Amount: Rs. 2,50,000'."
-        )
-    if amount <= 0:
-        raise ValueError("Invoice amount must be a positive number.")
-
-    if not seller or not buyer:
-        raise ValueError("Include labelled supplier and buyer names on separate lines.")
-    if re.search(r"(?i)\b(?:USD|EUR|GBP|JPY|AED)\b|[$€£¥]", cleaned):
+    if re.search(r"(?im)^currency *[:-]? *(?!INR\b|Rs\.?\b|₹|Rupees?\b)[A-Z]{3}\b", cleaned):
+        raise ValueError("Only INR invoices are supported. Check the currency field.")
+    if re.search(r"(?i)(?:\b(?:USD|EUR|GBP|JPY|AED)\b|[$€£¥]) *[0-9]", cleaned) and not re.search(
+        r"(?i)₹|\b(?:INR|Rs)\b", cleaned
+    ):
         raise ValueError("Only INR invoices are supported.")
-    currency = _labeled_value(cleaned, "Currency")
-    if currency and currency.upper() not in {"INR", "RS", "₹", "RUPEES"}:
-        raise ValueError("Only INR invoices are supported.")
+    amount, source, notes = extract_amount(cleaned)
+    parties = _parties(cleaned)
+    if not parties.get("seller") or not parties.get("buyer"):
+        notes.append("Confirm missing supplier or buyer names before drafting.")
+    dates = _dates(cleaned, notes)
     try:
         return InvoiceData(
-            seller=seller,
-            buyer=buyer,
-            invoice_number=invoice_number,
-            invoice_date=invoice_date,
-            due_date=due_date,
-            acceptance_date=acceptance_date,
+            **parties,
+            **dates,
+            invoice_number=_invoice_number(cleaned),
             amount=amount,
-            has_written_agreement=_has_written_agreement(cleaned),
-            raw_text_preview=_preview(cleaned),
+            amount_source=source,
+            extraction_notes=notes,
+            has_written_agreement=bool(
+                re.search(
+                    r"(?i)\bwritten agreement\s*[:\-]?\s*(yes|true|available|present|executed|signed)\b",
+                    cleaned,
+                )
+            ),
+            raw_text_preview=cleaned[:_PREVIEW_CHARS],
         )
     except ValidationError as exc:
         raise ValueError("Check the invoice dates, names, number and INR amount.") from exc
 
 
 def _normalize_text(text: str) -> str:
-    text = text.replace("\u00a0", " ").replace("\u2011", "-").replace("\u2013", "-")
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-    lines = [re.sub(r"[ \t]+", " ", line).strip() for line in text.split("\n")]
-    return "\n".join(line for line in lines if line).strip()
-
-
-def _labeled_value(text: str, labels: str) -> str | None:
-    match = re.search(rf"(?im)^(?:{labels}) *[:\-] *(.+?)\s*$", text)
-    if not match:
-        return None
-    value = match.group(1).strip(" .")
-    return value or None
+    text = unicodedata.normalize("NFKC", text)
+    text = re.sub("[\u2010-\u2014\u2212]", "-", text)
+    text = re.sub("[\u200b\ufeff\u00ad]", "", text)
+    text = text.replace("|", "\n")
+    text = re.sub(r"(?i)(?<=\d) +(?=dated? *:)", "\n", text)
+    # Separate adjacent labelled fields in PDF rows without splitting tax labels.
+    text = re.sub(
+        r"(?i)(?<=[^\s]) +(?=(?:seller|supplier|buyer|customer|bill(?:ed)? to|"
+        r"hsn(?:/sac)?|pin code|mobile|phone|invoice date|due date|grand total|"
+        r"net payable|principal amount|invoice amount|invoice total) *:)",
+        "\n",
+        text,
+    )
+    text = re.sub(r"(?i)(?<=\d) +(?=(?:gstin|[ics]?gst|total) *:)", "\n", text)
+    lines = [" ".join(line.split()) for line in text.splitlines()]
+    return "\n".join(line for line in lines if line)
 
 
 def _invoice_number(text: str) -> str | None:
     matches = re.findall(
-        r"(?im)^(?:Invoice\s*(?:Number|No\.?|#)|Inv\.?\s*No\.?) *[:\-] *([A-Za-z0-9][A-Za-z0-9._/\-]*)",
+        r"(?im)\b(?:invoice|inv\.?|bill) *(?:number\b|no\b\.?|#) *(?:[:#-] *)?"
+        r"(?:\n)?([\w][\w./-]{0,99})",
         text,
     )
-    if len(set(matches)) > 1:
+    values = {v for v in matches if v.lower() not in {"date", "dated", "invoice", "due", "n/a"}}
+    if len(values) > 1:
         raise ValueError("Multiple invoice numbers found. Upload one invoice at a time.")
-    return matches[0] if matches else None
+    return next(iter(values), None)
 
 
-def _labeled_date(text: str, labels: str) -> date | None:
-    values = re.findall(rf"(?im)^(?:{labels}) *[:-] *(.*)$", text)
-    if not values:
+_SELLER = r"seller|supplier|vendor|billed by|bill from|sold by|supplied by|from|invoiced by"
+_BUYER = r"buyer|customer|bill(?:ed)? to|sold to|recipient|purchaser|consignee|receiver"
+_PARTY = re.compile(
+    rf"^(?:(?:name|details) of (?:the )?)?(?P<role>{_SELLER}|{_BUYER})\b"
+    r"(?:'s)?(?: name(?: and address)?| details)?(?: \((?:bill(?:ed)? to|msme|supplier|buyer)\))? *(?:[:-] *)?(?P<name>.*)$",
+    re.IGNORECASE,
+)
+_GSTIN = re.compile(r"\b\d{2}[A-Z]{5}\d{4}[A-Z][0-9A-Z]Z[0-9A-Z]\b")
+_METADATA = re.compile(
+    r"(?i)\b(?:gstin|gst no|address|udyam|pan|email|e-mail|phone|mobile|invoice|state code|"
+    r"pin code|contact|tax invoice|due date|date|total|hsn|sac)\b"
+)
+
+
+def _parties(text: str) -> dict:
+    """Attribute IDs only within labelled party sections. Keep unassigned hints separate."""
+    result = {}
+    role = None
+    gstin_pending = False
+    hints = {}
+    awaiting_name = False
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        party = _PARTY.match(line)
+        if party:
+            role = "seller" if re.fullmatch(_SELLER, party["role"], re.IGNORECASE) else "buyer"
+            name = party["name"]
+            awaiting_name = not name
+        elif awaiting_name:
+            name = re.sub(r"(?i)^name *[:-] *", "", line)
+            awaiting_name = False
+        else:
+            name = ""
+        if name:
+            if (
+                index + 1 < len(lines)
+                and re.fullmatch(
+                    r"(?i)(?:[\w&.]+ ){0,3}(?:pvt\.? ltd\.?|private limited|llp|limited|industries|works)",
+                    lines[index + 1],
+                )
+                and not _PARTY.match(lines[index + 1])
+            ):
+                name += " " + lines[index + 1]
+            name = _METADATA.split(name, 1)[0].strip(" :-,")
+            name = re.sub(r"[\x00-\x1f<>\[\]{}*\x60]", "", name).strip()
+            if (
+                name
+                and len(name) <= 200
+                and any(c.isalpha() for c in name)
+                and not _GSTIN.fullmatch(name.upper())
+            ):
+                result.setdefault(role, name)
+        for gstin in _GSTIN.findall(line.upper()):
+            hints[gstin] = None
+            if role and (gstin_pending or re.search(r"(?i)\bgst(?:in| no)", line)):
+                result.setdefault(f"{role}_gstin", gstin)
+        gstin_pending = bool(re.search(r"(?i)\bgst(?:in| no)(?:/uin)? *[:\-]?$", line))
+    result["gstin_hints"] = list(hints)[:20]
+    udyam = re.search(r"\bUDYAM[\s-]+([A-Z]{2})[\s-]+(\d{2})[\s-]+(\d{7})\b", text.upper())
+    if udyam:
+        result["udyam_number"] = "UDYAM-" + "-".join(udyam.groups())
+    return result
+
+
+_DATE_LABEL = re.compile(
+    r"\b(?:(?P<acceptance_date>(?:deemed[ -]+)?acceptance date|date of (?:deemed[ -]+)?acceptance|"
+    r"(?:deemed[ -]+)?acceptance|accepted on)|"
+    r"(?P<due_date>(?:payment )?due date|payment due(?: on)?|pay by|due on)|"
+    r"(?P<invoice_date>invoice dated?|inv\.? date|bill date|date of invoice|^dated?))"
+    r"\b *[:\-]? *",
+    re.IGNORECASE | re.MULTILINE,
+)
+_DATE = re.compile(
+    r"(?:(\d{4})-(\d{1,2})-(\d{1,2})|"
+    r"(\d{1,2})[./-](\d{1,2})[./-](\d{4})|"
+    r"(\d{1,2})(?:st|nd|rd|th)?[ ./-]+([a-z]{3,9})[ ,.\/-]+(\d{4})|"
+    r"([a-z]{3,9})[ ./-]+(\d{1,2})(?:st|nd|rd|th)?[ ,.\/-]+(\d{4}))\b",
+    re.IGNORECASE,
+)
+
+
+def _parse_date(value: str) -> date | None:
+    match = _DATE.match(value)
+    if not match:
         return None
-    if len(set(values)) > 1:
-        raise ValueError("Conflicting dates. Check the invoice and payment dates.")
-    parsed = _parse_date(values[0])
-    if parsed is None:
-        raise ValueError("Invalid invoice, acceptance or due date. Use YYYY-MM-DD or DD/MM/YYYY.")
-    return parsed
-
-
-def _parse_date(raw: str) -> date | None:
-    value = raw.strip().strip(".,;")
-    value = re.split(r"\s{2,}|\s+\||\s+-\s+", value, maxsplit=1)[0].strip()
-
-    iso = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", value)
-    if iso:
-        return _safe_date(int(iso.group(1)), int(iso.group(2)), int(iso.group(3)))
-
-    numeric = re.fullmatch(r"(\d{1,2})[./-](\d{1,2})[./-](\d{4})", value)
-    if numeric:
-        first, second, year = int(numeric.group(1)), int(numeric.group(2)), int(numeric.group(3))
-        return _safe_date(year, second, first)
-
-    named = re.fullmatch(r"(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]+)\s+(\d{4})", value)
-    if named:
-        month = _MONTHS.get(named.group(2).lower())
-        if month is None:
-            return None
-        return _safe_date(int(named.group(3)), month, int(named.group(1)))
-
-    named_us = re.fullmatch(r"([A-Za-z]+)\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})", value)
-    if named_us:
-        month = _MONTHS.get(named_us.group(1).lower())
-        if month is None:
-            return None
-        return _safe_date(int(named_us.group(3)), month, int(named_us.group(2)))
-    return None
-
-
-def _safe_date(year: int, month: int, day: int) -> date | None:
+    if match[1]:
+        year, month, day = match[1], int(match[2]), match[3]
+    elif match[4]:
+        day, month, year = match[4], int(match[5]), match[6]
+    else:
+        day, year = match[7] or match[11], match[9] or match[12]
+        month = _MONTHS.get((match[8] or match[10]).lower(), 0)
     try:
-        return date(year, month, day)
+        return date(int(year), month, int(day)) if 2006 <= int(year) <= 9998 else None
     except ValueError:
         return None
 
 
-def _amount(text: str) -> float | None:
-    # Never guess a principal from unrelated line items or a partial numeric match.
-    number = r"(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,2}(?:,[0-9]{2})+,[0-9]{3})"
-    money = rf"(?:₹|Rs\.?|INR)? *({number}(?:\.[0-9]{{1,2}})?)(?: */-)?"
-    amounts = set()
-    for label in _AMOUNT_LABELS:
-        for match in re.finditer(rf"(?im)^{label} *(?::| - ) *(.+)$", text):
-            value = re.fullmatch(money, match.group(1), re.IGNORECASE)
-            if not value:
-                raise ValueError("Check the labelled INR total. Use up to two decimal places.")
-            amounts.add(float(value.group(1).replace(",", "")))
-    if len(amounts) > 1:
-        raise ValueError("Conflicting totals. Use one fully unpaid invoice with a clear INR total.")
-    return next(iter(amounts), None)
-
-
-def _has_written_agreement(text: str) -> bool:
-    explicit_no = re.search(
-        r"(?i)\bwritten\s+agreement\b\s*[:\-]\s*(no|false|none|n/?a|not\s+available|absent)\b",
+def _dates(text: str, notes: list[str]) -> dict[str, date]:
+    text = re.sub(
+        r"(?i)\b(invoice|due|deemed|acceptance|date of)\n(?=date\b|acceptance\b|deemed\b)",
+        r"\1 ",
         text,
     )
-    if explicit_no:
-        return False
-    explicit_yes = re.search(
-        r"(?i)\bwritten\s+agreement\b\s*[:\-]\s*(yes|true|available|present|executed|signed)\b",
-        text,
-    )
-    return bool(explicit_yes)
-
-
-def _preview(text: str) -> str:
-    if len(text) <= _PREVIEW_CHARS:
-        return text
-    return text[:_PREVIEW_CHARS].rstrip() + "..."
+    result = {}
+    invalid = set()
+    ambiguous = set()
+    for match in _DATE_LABEL.finditer(text):
+        field = match.lastgroup
+        raw = text[match.end() : match.end() + 40].strip().replace("\n", " ")
+        parsed = _parse_date(raw)
+        if parsed is None:
+            if raw and raw[0].isdigit():
+                invalid.add(field)
+            continue
+        if field in result and result[field] != parsed:
+            ambiguous.add(field)
+        result[field] = parsed
+    for field in sorted(ambiguous):
+        result.pop(field)
+        notes.append(
+            f"Conflicting {field.replace('_', ' ')} values. Confirm the correct date before use."
+        )
+    for field in sorted(invalid - result.keys()):
+        notes.append(f"Check the unreadable {field.replace('_', ' ')} in the PDF.")
+    return result

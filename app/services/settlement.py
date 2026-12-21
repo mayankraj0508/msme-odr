@@ -35,7 +35,9 @@ def _score(paid: int, accrued: int) -> int:
 def _schedule(total: int, count: int) -> str:
     base, extra = divmod(total, count)
     if not base:
-        raise ValueError("Choose fewer instalments. Each payment must be at least one paisa.")
+        raise ValueError(
+            f"Choose at most {total} instalment(s) so each payment is at least one paisa."
+        )
     if count == 1:
         return f"One payment of INR {_rupees(total):.2f} on day 30 after agreement."
     split = f"{count} payments of INR {_rupees(base):.2f}"
@@ -70,6 +72,7 @@ def analyze_settlement(request: DisputeAnalyzeRequest) -> DisputeAnalysisRespons
             strategy=strategy,
             principal_payable=_rupees(principal),
             interest_payable=_rupees(paid),
+            interest_forgone=_rupees(accrued - paid),
             total_payable=_rupees(principal + paid),
             installment_count=payments,
             estimated_timeline_days=timeline,
@@ -115,6 +118,11 @@ def analyze_settlement(request: DisputeAnalyzeRequest) -> DisputeAnalysisRespons
             "Retain all interest. If a dispute exists, consider a Section 18 reference to the MSEFC.",
         ),
     ]
+    if not days:
+        options[-1].title = "Full principal preview"
+        options[-1].schedule = "Payment is still within the permitted period."
+        options[-1].rationale = "There is no overdue interest or current delayed-payment claim."
+        options[-1].estimated_timeline_days = 0
     # One statutory maximum credit window is a transparent age benchmark only.
     risk = "low" if days == 0 else "medium" if days <= 45 else "high"
     warning = " No delay yet. Do not present this as an overdue claim." if not days else ""

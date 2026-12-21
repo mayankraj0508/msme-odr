@@ -58,6 +58,46 @@
           </div>
         </div>
         <p class="rule-applied mt-3" id="rule-applied"></p>
+        <p id="extraction-notes" role="status"></p>
+        <details id="review-panel">
+          <summary>Review or correct invoice details</summary>
+          <p class="hint">Use the unpaid principal in rupees without commas. Apply changes to recalculate before comparing options.</p>
+          <form id="review-form" class="row g-3" method="post">
+            <div class="col-md-6">
+              <label class="form-label" for="review-seller">Supplier</label>
+              <input id="review-seller" class="form-control" maxlength="200">
+            </div>
+            <div class="col-md-6">
+              <label class="form-label" for="review-buyer">Buyer</label>
+              <input id="review-buyer" class="form-control" maxlength="200">
+            </div>
+            <div class="col-md-6">
+              <label class="form-label" for="review-invoice_number">Invoice number</label>
+              <input id="review-invoice_number" class="form-control" maxlength="200">
+            </div>
+            <div class="col-md-6">
+              <label class="form-label" for="review-amount">Principal (INR)</label>
+              <input id="review-amount" class="form-control" type="number" min="0.01" step="0.01" required>
+            </div>
+            <div class="col-md-4">
+              <label class="form-label" for="review-invoice_date">Invoice date</label>
+              <input id="review-invoice_date" class="form-control" type="date">
+            </div>
+            <div class="col-md-4">
+              <label class="form-label" for="review-acceptance_date">Acceptance date</label>
+              <input id="review-acceptance_date" class="form-control" type="date">
+            </div>
+            <div class="col-md-4">
+              <label class="form-label" for="review-due_date">Due date</label>
+              <input id="review-due_date" class="form-control" type="date">
+            </div>
+            <label><input id="review-agreement" type="checkbox"> Written payment terms confirmed</label>
+            <div>
+              <button type="submit" class="btn btn-ink" id="review-btn">Apply and recalculate</button>
+            </div>
+          </form>
+          <p class="form-error mt-3 d-none" id="review-error" role="alert"></p>
+        </details>
       </div>
     </section>
 
