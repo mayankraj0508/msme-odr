@@ -252,3 +252,90 @@ def test_no_early_collection_request_or_implied_award():
     assert "preview only" in draft["body"]
     assert "not an award" in draft["body"]
     assert "We request conciliation" not in draft["body"]
+
+
+def test_party_mapping_from_pdf_through_every_notice():
+    # The buyer occurs first, and each wrapped name begins with the opposite role.
+    uploaded = upload(
+        pdf(
+            "Consignee (Ship To): Dispatch Depot\n"
+            "Bill To:\nSupplier Logistics Ltd\n"
+            "Supplier:\nBuyer Tools Ltd\n"
+            "Invoice No: ROLE-01\nInvoice Date: 01-02-2025\nGrand Total: Rs. 1000"
+        )
+    ).json()
+    case = {key: uploaded[key] for key in ("extracted_data", "interest_breakdown")}
+    invoice = case["extracted_data"]
+    assert invoice["seller"] == "Buyer Tools Ltd"
+    assert invoice["buyer"] == "Supplier Logistics Ltd"
+    analysis = client.post("/analyze-dispute", json=case).json()
+    expectations = {
+        "buyer": (
+            "Conciliation notice under the MSMED Act, 2006 — ROLE-01 — Buyer Tools Ltd to Supplier Logistics Ltd",
+            "Addressed to the buyer, Supplier Logistics Ltd, at the request of the supplier, Buyer Tools Ltd.",
+        ),
+        "seller": (
+            "Draft conciliation proposal to the supplier — ROLE-01 — Buyer Tools Ltd",
+            "To the supplier, Buyer Tools Ltd, regarding payment by Supplier Logistics Ltd.",
+        ),
+        "msefc": (
+            "Draft MSEFC conciliation reference — ROLE-01 — Buyer Tools Ltd and Supplier Logistics Ltd",
+            (
+                "Prepared as a draft reference summary for the Micro and Small Enterprises Facilitation Council. "
+                "Supplier: Buyer Tools Ltd. Buyer: Supplier Logistics Ltd. "
+                "Filing on the MSME Samadhaan portal remains a separate step."
+            ),
+        ),
+    }
+    for role, (title, address) in expectations.items():
+        for fmt in ("markdown", "text", "json"):
+            result = client.post(
+                "/generate-notice",
+                json={
+                    **case,
+                    "analysis": analysis,
+                    "recipient_role": role,
+                    "format": fmt,
+                },
+            )
+            assert result.status_code == 200, (role, fmt, result.text)
+            notice = result.json()
+            assert notice["subject"] == title
+            assert "Dispatch Depot" not in notice["body"]
+            if fmt == "json":
+                packet = json.loads(notice["body"])
+                assert packet["subject"] == title
+                assert packet["addressee"].strip() == address
+                assert packet["invoice"]["seller"] == "Buyer Tools Ltd"
+                assert packet["invoice"]["buyer"] == "Supplier Logistics Ltd"
+            else:
+                lines = notice["body"].splitlines()
+                assert lines[0] == ("# " if fmt == "markdown" else "") + title
+                assert lines[4].strip() == address
+                start = lines.index("## Invoice" if fmt == "markdown" else "INVOICE")
+                assert lines[start + 2 : start + 4] == [
+                    "- Supplier: Buyer Tools Ltd",
+                    "- Buyer: Supplier Logistics Ltd",
+                ]
+
+    invoice["seller"], invoice["buyer"] = invoice["buyer"], invoice["seller"]
+    stale = client.post("/generate-notice", json={**case, "analysis": analysis})
+    assert stale.status_code == 422
+    assert "Compare options again" in stale.json()["detail"]
+
+
+def test_ambiguous_party_columns_require_review():
+    data = upload(pdf("Seller:\nBuyer:\nNorth Works\nSouth Ltd\nTotal: 1000")).json()[
+        "extracted_data"
+    ]
+    assert data["seller"] is None and data["buyer"] is None
+    assert any("names" in note for note in data["extraction_notes"])
+
+
+def test_conflicting_billing_labels_do_not_choose_first_name():
+    result = upload(
+        pdf("Supplier: North Works\nBuyer: East Co\nBill To: West Ltd\nTotal: 1200")
+    ).json()["extracted_data"]
+    assert result["seller"] == "North Works"
+    assert result["buyer"] is None
+    assert any("names" in note for note in result["extraction_notes"])

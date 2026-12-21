@@ -127,6 +127,8 @@ def analyze_settlement(request: DisputeAnalyzeRequest) -> DisputeAnalysisRespons
     risk = "low" if days == 0 else "medium" if days <= 45 else "high"
     warning = " No delay yet. Do not present this as an overdue claim." if not days else ""
     return DisputeAnalysisResponse(
+        seller=request.extracted_data.seller,
+        buyer=request.extracted_data.buyer,
         fairness_score=max(option.fairness_score for option in options),
         risk_level=risk,
         summary=(

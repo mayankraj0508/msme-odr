@@ -30,7 +30,7 @@ from app.services.settlement import analyze_settlement
 
 app = FastAPI(
     title="MSME Online Dispute Resolution API",
-    version="0.5.1",
+    version="0.5.2",
     description="Estimate delayed payment interest, compare offers and draft a conciliation notice.",
 )
 

@@ -103,6 +103,9 @@ class SettlementOption(Model):
 
 
 class DisputeAnalysisResponse(Model):
+    # Keep the reviewed names with the analysis so a stale draft cannot reverse them.
+    seller: Name | None = None
+    buyer: Name | None = None
     fairness_score: int = Field(ge=0, le=100)
     risk_level: Literal["low", "medium", "high"]
     summary: str

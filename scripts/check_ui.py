@@ -62,6 +62,9 @@ def check(browser, width):
         assert page.locator("#invoice-file").input_value().endswith(SAMPLE.name)
 
     page.locator("#review-panel summary").click()
+    expect(page.get_by_label("Supplier", exact=True)).to_have_value("Sharma Precision Works")
+    expect(page.get_by_label("Buyer", exact=True)).to_have_value("Bharat Auto Components Pvt Ltd")
+    page.get_by_label("Supplier", exact=True).fill("North Precision Works")
     page.fill("#review-amount", "250000.75")
     page.fill("#review-buyer", "Buyer & Partner")
     for code in (422, 500):
@@ -88,6 +91,18 @@ def check(browser, width):
     page.click("#notice-btn")
     expect(page.locator("#notice-body")).to_contain_text("Section 18")
     expect(page.locator("#notice-meta")).to_contain_text("structured-installments")
+    expect(page.locator("#notice-subject")).to_contain_text(
+        "North Precision Works to Buyer & Partner"
+    )
+    expect(page.locator("#notice-body h1")).to_contain_text(
+        "North Precision Works to Buyer & Partner"
+    )
+    expect(page.locator("#notice-body")).to_contain_text(
+        "Addressed to the buyer, Buyer & Partner, at the request of the supplier, North Precision Works."
+    )
+    expect(page.locator("#notice-body li")).to_contain_text(
+        ["Supplier: North Precision Works", "Buyer: Buyer & Partner"]
+    )
     for code in (422, 500):
         fail_once(page, "generate-notice", code)
         page.click("#notice-btn")
@@ -105,6 +120,12 @@ def check(browser, width):
     draft = json.loads(page.locator("#notice-body").inner_text())
     assert draft["recipient_role"] == "seller"
     assert draft["selected_option"]["installment_count"] == 7
+    assert draft["subject"].endswith("— North Precision Works")
+    assert (
+        draft["addressee"].strip()
+        == "To the supplier, North Precision Works, regarding payment by Buyer & Partner."
+    )
+    assert draft["invoice"]["seller"] == "North Precision Works"
     assert draft["invoice"]["buyer"] == "Buyer & Partner"
     assert "not an award" in draft["disclaimer"]
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")

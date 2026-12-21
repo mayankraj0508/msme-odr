@@ -22,7 +22,7 @@ On Windows PowerShell activate with `.\.venv\Scripts\Activate.ps1`. Open [the UI
 - `POST /review-case` accepts the corrected `extracted_data` object and returns a fresh interest breakdown. If the upload returns a null breakdown, fill the missing or inconsistent dates in Step 1 before continuing. The UI retains the uploaded case and uses this endpoint without retransmitting the PDF or raw preview.
 - `POST /analyze-dispute` takes the resulting `extracted_data`, `interest_breakdown` and optional `installments` (integer 1–24, default 3). Optional API stance fields are accepted for compatibility and ignored. UI notes stay in the current tab. The result includes all three offers, explanations, scores and local rule summaries. Retrieval scores represent text similarity only.
 - `POST /generate-notice` takes those same invoice and breakdown fields plus the full `analysis` from step two. Choose `selected_option_id`, `recipient_role` (buyer, seller, msefc) and `format` (markdown, text, json). Defaults are highest score with display order breaking ties, buyer and Markdown. The UI requires explicit selection. Supply both party names before drafting. Print or save as PDF via the browser.
-- Both later steps validate calculations against the supplied as-of date and current rate. The notice step also verifies the offers, rule text and scores. This checks internal consistency, not document authenticity. Recalculate older responses if the schema or rate changes. Version 0.5 adds interest_forgone to the options.
+- Both later steps validate calculations against the supplied as-of date and current rate. The notice step also verifies the offers, rule text and scores. This checks internal consistency, not document authenticity. Recalculate older responses if the schema or rate changes. The supplier always maps to `seller` and the billed customer to `buyer`. Changing the notice recipient preserves those roles. Version 0.5.2 includes both names in the analysis. Compare options again after editing either name or upgrading from an earlier version.
 - JSON errors use `detail`. HTTP 400 indicates malformed input, 413 a size limit, 422 unreadable or inconsistent data, 503 a busy reader and 500 an unexpected failure. OCR and password removal are outside this app. It accepts one fully unpaid INR invoice, assumes INR if unmarked, and cannot interpret arbitrary layouts, multiple deliveries, credit notes, prior payments or exchange rates reliably.
 
 ### How extraction works
@@ -99,7 +99,7 @@ ruff check app scripts tests
 node --check frontend/app.js
 ```
 
-Expect 115 passing tests, two PASS lines, no Ruff findings and no Node output. With a server running, check real Chromium at desktop and mobile widths.
+Expect 118 passing tests, two PASS lines, no Ruff findings and no Node output. With a server running, check real Chromium at desktop and mobile widths.
 
 ```sh
 python -m pip install playwright
@@ -114,7 +114,7 @@ Alternatively set `CHROMIUM_PATH` to an installed Chromium executable. Expect PA
 1. Connect `mayankraj0508/msme-odr` branch `main` at the repository root. Apply `render.yaml` or confirm the existing service has equivalent settings. Verify the deployed commit in the Render dashboard. An existing manual service may ignore Blueprint changes.
 2. Build with `pip install -r requirements.txt` on Python 3.12.14. Start with `uvicorn app.main:app --host 0.0.0.0 --port $PORT`. The Procfile uses the same command. Set the health path to `/health`.
 3. Set `RBI_BANK_RATE_PERCENT` to a verified value before relying on estimates. Leave `ALLOWED_ORIGINS` empty for same-origin use or supply comma-separated exact browser origins. Render’s RENDER_EXTERNAL_URL is always included when set. The Blueprint lists `https://msme-odr.onrender.com`. Avoid wildcard access. Local overrides can go in an untracked `.env` file.
-4. After a successful build and deploy, run the checks below. Expect HTTP 200 throughout, JS and CSS media types, version 0.5.1 and both browser PASS lines. Allow for a cold start.
+4. After a successful build and deploy, run the checks below. Expect HTTP 200 throughout, JS and CSS media types, version 0.5.2 and both browser PASS lines. Allow for a cold start.
 
 ```sh
 base=https://msme-odr.onrender.com

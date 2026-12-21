@@ -174,9 +174,24 @@ def _parties(text: str) -> dict:
     gstin_pending = False
     hints = {}
     awaiting_name = False
+    conflicts = set()
     lines = text.splitlines()
     for index, line in enumerate(lines):
+        # Delivery and billing recipients can be different businesses.
+        if re.match(r"(?i)^(?:ship(?:ped)? to|consignee(?! *\(bill(?:ed)? to\)))\b", line):
+            role = None
+            awaiting_name = gstin_pending = False
+            continue
         party = _PARTY.match(line)
+        if awaiting_name and party:
+            if not party["name"]:
+                # Two column headers followed by unlabelled values are ambiguous.
+                role = None
+                awaiting_name = gstin_pending = False
+                continue
+            if ":" not in line and not re.search(r"\s-\s", line) and not _METADATA.search(line):
+                # "Bill To:\nSupplier Logistics Ltd" is one field, not a new supplier.
+                party = None
         if party:
             role = "seller" if re.fullmatch(_SELLER, party["role"], re.IGNORECASE) else "buyer"
             name = party["name"]
@@ -204,12 +219,17 @@ def _parties(text: str) -> dict:
                 and any(c.isalpha() for c in name)
                 and not _GSTIN.fullmatch(name.upper())
             ):
-                result.setdefault(role, name)
+                existing = result.setdefault(role, name)
+                if existing.casefold() != name.casefold():
+                    conflicts.add(role)
         for gstin in _GSTIN.findall(line.upper()):
             hints[gstin] = None
             if role and (gstin_pending or re.search(r"(?i)\bgst(?:in| no)", line)):
                 result.setdefault(f"{role}_gstin", gstin)
         gstin_pending = bool(re.search(r"(?i)\bgst(?:in| no)(?:/uin)? *[:\-]?$", line))
+    for key in conflicts:
+        result.pop(key, None)
+        result.pop(f"{key}_gstin", None)
     result["gstin_hints"] = list(hints)[:20]
     udyam = re.search(r"\bUDYAM[\s-]+([A-Z]{2})[\s-]+(\d{2})[\s-]+(\d{7})\b", text.upper())
     if udyam:
