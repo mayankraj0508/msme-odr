@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import date
 
 from app.schemas import (
@@ -14,8 +15,8 @@ from app.schemas import (
 )
 
 LANGUAGE = {
-    "draft": "English discussion draft. Statutory references are summaries, not official quotations.",
-    "hi_summary": "यह अंग्रेज़ी मसौदे का संक्षिप्त सार है। यह कानूनी सलाह या परिषद का निर्णय नहीं है।",
+    "draft": "English draft. Legislative references are summaries, not official quotations.",
+    "hi_summary": "यह अंग्रेज़ी मसौदे का सार है। यह कानूनी सलाह या परिषद का निर्णय नहीं है।",
     "registry": "Offline syntax checks only. No government registry was queried.",
 }
 
@@ -113,11 +114,18 @@ def _packet(
     )
     if not breakdown.days_overdue:
         request_text = "The payment deadline has not passed. This is a preview only. No overdue payment is claimed."
+    instalments = (
+        f" {selected.installment_count} किस्तों में"
+        if selected.id == "structured-installments" and selected.installment_count > 1
+        else ""
+    )
     language = {
         **LANGUAGE,
         "hi_case": (
-            f"आपूर्तिकर्ता {invoice.seller}। खरीदार {invoice.buyer}। "
-            f"प्रस्तावित राशि {_money(selected.total_payable, currency)}।"
+            f"प्रस्ताव है कि खरीदार {invoice.buyer} आपूर्तिकर्ता {invoice.seller} को "
+            f"{_rupees(selected.total_payable)} का भुगतान{instalments} करे।"
+            if breakdown.days_overdue
+            else f"भुगतान की अंतिम तिथि अभी नहीं बीती है। {_rupees(selected.total_payable)} की यह गणना केवल उदाहरण के लिए है।"
         ),
     }
     return {
@@ -130,12 +138,11 @@ def _packet(
         "addressee": _addressee(request.recipient_role, invoice),
         "request": request_text,
         "statute": (
-            "Draft prepared under Sections 15, 16, and 18 of the Micro, Small and "
-            "Medium Enterprises Development Act, 2006. Section 15 is the payment date. "
-            "Section 16 is the interest already calculated in the breakdown. Section 18 "
-            "is the conciliation reference to the Micro and Small Enterprises Facilitation "
-            "Council. This draft is the discussion paper for that conciliation. It is not "
-            "the Council's decision. If conciliation fails, the Council may arbitrate or refer the dispute for arbitration."
+            "Under the MSMED Act, 2006, Section 15 sets the payment deadline. "
+            "Section 16 provides for compound interest at three times the RBI bank rate, "
+            "with monthly rests. Under Section 18, either party may refer an eligible dispute "
+            "to the Micro and Small Enterprises Facilitation Council for conciliation. "
+            "If conciliation fails, the Council may arbitrate or refer the dispute for arbitration."
         ),
         "invoice": {
             "seller": invoice.seller,
@@ -220,137 +227,102 @@ def _render(packet: dict, output_format: str) -> str:
     return _render_markdown(packet)
 
 
+def _rupees(amount: float | str) -> str:
+    """Group an already rounded amount for display. Preserve JSON money strings."""
+    number = amount.removesuffix(" INR") if isinstance(amount, str) else f"{amount:.2f}"
+    whole, paise = number.split(".")
+    groups = [whole[-3:]]
+    for end in range(len(whole) - 3, 0, -2):
+        groups.append(whole[max(0, end - 2) : end])
+    return "₹" + ",".join(reversed(groups)) + "." + paise
+
+
 def _render_markdown(packet: dict) -> str:
     invoice = packet["invoice"]
-    interest = packet["interest_breakdown"]
-    analysis = packet["analysis"]
     audit = packet["calculation_audit"]
-    selected = packet["selected_option"]
+    offer = packet["selected_option"]
+    language = packet["language"]
+    # Format the exact schedule from the engine without recalculating any instalments.
+    schedule = re.sub(r"INR (\d+\.\d{2})", lambda m: _rupees(m[1]), offer["schedule"])
+    acceptance = invoice["acceptance_date"]
+    if acceptance == "not supplied":
+        acceptance = f"{invoice['invoice_date']} (invoice date used as a proxy)"
+    terms = "No written terms confirmed. The 15-day period applies."
+    if invoice["has_written_agreement"]:
+        terms = (
+            f"Written due date {invoice['due_date']}, subject to the 45-day cap."
+            if invoice["due_date"] != "not supplied"
+            else "Written due date missing. The 45-day cap is an assumption."
+        )
+    rate = audit["bank_rate_override"] or audit["configured_bank_rate_percent"]
+    source = "user override" if audit["bank_rate_override"] else "configured estimate"
     lines = [
         f"# {packet['subject']}",
         "",
         "DRAFT — not an award and not legal advice.",
         "",
-        packet["addressee"],
-        "",
-        packet["statute"],
+        packet["addressee"].strip(),
         "",
         packet["request"],
         "",
-        LANGUAGE["draft"],
+        *(
+            [packet["selection_note"], ""]
+            if packet["selection_note"] != "Selected by the user."
+            else []
+        ),
+        f"## {offer['title']} · {_rupees(offer['total_payable'])}",
         "",
-        LANGUAGE["hi_summary"],
+        schedule,
         "",
-        packet["language"]["hi_case"],
+        f"- Interest included: {_rupees(offer['interest_payable'])}",
+        f"- Interest forgone if agreed: {_rupees(offer['interest_forgone'])}",
         "",
-        LANGUAGE["registry"],
+        "## प्रस्ताव का सार",
         "",
-        "## Case",
+        language["hi_case"],
         "",
-        f"- Case id: {packet['case_id']}",
-        f"- Invoice number: {packet['invoice_number'] or 'not supplied'}",
-        f"- Recipient role: {packet['recipient_role']}",
+        language["hi_summary"],
         "",
         "## Invoice",
         "",
         f"- Supplier: {invoice['seller']}",
         f"- Buyer: {invoice['buyer']}",
-        f"- Invoice date: {invoice['invoice_date']}",
-        f"- Acceptance or deemed acceptance date: {invoice['acceptance_date']}",
-        f"- Due date on the invoice: {invoice['due_date']}",
-        f"- Invoice amount: {invoice['amount']}",
-        f"- Written agreement on record: {'yes' if invoice['has_written_agreement'] else 'no'}",
+        f"- Invoice date: {invoice['invoice_date']} · Gross amount: {_rupees(invoice['amount'])}",
+        f"- Acceptance or deemed acceptance: {acceptance}",
+        f"- Payment terms: {terms}",
+        f"- Section 15 deadline: {audit['payment_deadline']} · {audit['days_overdue']} days overdue as of {audit['as_of']}",
         "",
-        "## Section 16 interest estimate",
+        "## Section 16 estimate",
         "",
-        f"- Payments: {audit['payments_total']:.2f} INR",
-        f"- Credits: {audit['credits_total']:.2f} INR",
-        f"- Disputed and excluded: {audit['disputed_amount']:.2f} INR",
-        *[f"- {p['date']} {p['kind']}: {p['amount']:.2f} INR" for p in audit["payments"]],
+        *[
+            f"- {p['date']} · {p['kind'].capitalize()}: −{_rupees(p['amount'])}"
+            for p in audit["payments"]
+        ],
+        f"- Disputed amount excluded throughout: {_rupees(audit['disputed_amount'])}",
+        # Keep the plain decimal principal for clients that reconcile the exported ledger.
+        f"- Undisputed principal (INR): {audit['principal']:.2f}",
+        f"- Initial bank rate: {rate}% ({source})",
         *[
             f"- Bank rate from {r['effective_from']}: {r['bank_rate_percent']}% (user entry)"
             for r in audit["rate_periods"]
         ],
-        (
-            f"- Initial bank rate: {audit['bank_rate_override'] or audit['configured_bank_rate_percent']}% "
-            f"({'user override' if audit['bank_rate_override'] else 'configured'})"
-        ),
-        f"- Principal: {interest['principal']}",
-        f"- Payment deadline: {interest['payment_deadline']}",
-        f"- Estimated through: {interest['as_of']}",
-        f"- Days overdue: {interest['days_overdue']}",
-        f"- Annual interest rate at estimate date (percent): {interest['annual_interest_rate_percent']}",
-        f"- Accrued interest: {interest['accrued_interest']}",
-        f"- Total payable on the breakdown: {interest['total_payable']}",
+        f"- Estimated interest: {_rupees(audit['accrued_interest'])}",
+        f"- Principal and estimated interest before concessions: {_rupees(audit['total_payable'])}",
         "",
-        "Rule applied:",
+        "Payments and credits reduce principal at the start of their effective date. "
+        "Partial months are prorated by calendar days. " + audit["rate_warning"],
         "",
-        interest["rule_applied"],
+        "## Legal basis and limits",
         "",
-        "## Settlement analysis",
+        packet["statute"],
         "",
-        f"- Selected interest balance score: {analysis['fairness_score']}/100",
-        f"- Delay band: {analysis['risk_level']}",
+        language["draft"] + " " + language["registry"],
         "",
-        analysis["summary"],
+        packet["disclaimer"],
         "",
-        "## Selected settlement option",
-        "",
-        packet["selection_note"],
-        "",
-        *_option_lines(selected),
-        "",
-        "## Other supplied options (not selected)",
-        "",
+        packet["analysis"]["analysis_disclaimer"],
     ]
-    others = packet["other_options"]
-    if not others:
-        lines.append("No other option was supplied.")
-    for option in others:
-        lines.extend(_option_lines(option))
-        lines.append("")
-    lines.extend(
-        [
-            "## Cited rules",
-            "",
-        ]
-    )
-    if not packet["cited_rules"]:
-        lines.append("No rule snippet was supplied with the analysis.")
-    for rule in packet["cited_rules"]:
-        lines.append(f"### {rule['title']} (score {rule['score']})")
-        lines.append("")
-        lines.append(rule["content"])
-        lines.append("")
-    lines.extend(
-        [
-            "## Disclaimer",
-            "",
-            packet["disclaimer"],
-            "",
-            "Analysis disclaimer supplied with the request:",
-            "",
-            analysis["analysis_disclaimer"],
-        ]
-    )
-    return "\n".join(lines).rstrip() + "\n"
-
-
-def _option_lines(option: dict) -> list[str]:
-    return [
-        f"### {option['title']}",
-        "",
-        f"- Id: {option['id']}",
-        f"- Strategy: {option['strategy']}",
-        f"- Principal payable: {option['principal_payable']}",
-        f"- Interest payable: {option['interest_payable']}",
-        f"- Interest forgone: {option['interest_forgone']}",
-        f"- Total payable: {option['total_payable']}",
-        f"- Schedule: {option['schedule']}",
-        f"- Interest balance score: {option['fairness_score']}/100",
-        "",
-        option["rationale"],
-    ]
+    return "\n".join(lines) + "\n"
 
 
 def _render_text(packet: dict) -> str:

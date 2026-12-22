@@ -339,3 +339,48 @@ def test_conflicting_billing_labels_do_not_choose_first_name():
     assert result["seller"] == "North Works"
     assert result["buyer"] is None
     assert any("names" in note for note in result["extraction_notes"])
+
+
+@pytest.mark.parametrize("written,deadline", [(False, "2026-05-16"), (True, "2026-06-15")])
+def test_scheduled_draft_is_bilingual_and_distinguishes_the_offer(written, deadline):
+    invoice = upload(pdf(INVOICE)).json()["extracted_data"]
+    invoice["has_written_agreement"] = written
+    breakdown = client.post("/review-case", json=invoice).raise_for_status().json()
+    assert breakdown["payment_deadline"] == deadline
+    case = {"extracted_data": invoice, "interest_breakdown": breakdown}
+    analysis = client.post("/analyze-dispute", json=case).raise_for_status().json()
+    request = {**case, "analysis": analysis, "selected_option_id": "structured-installments"}
+    draft = client.post("/generate-notice", json=request).raise_for_status().json()
+    body = draft["body"]
+    assert "## Scheduled repayment · ₹" in body and "₹2,50,000.00" in body
+    if breakdown["days_overdue"]:
+        assert "3 किस्तों में" in draft["language"]["hi_case"]
+    assert "₹" in draft["language"]["hi_case"]
+    assert "INR" not in draft["language"]["hi_case"]
+    assert deadline in body and "invoice date used as a proxy" in body
+    assert "Prompt payment" not in body and "Full claim for discussion" not in body
+    assert "Strategy:" not in body and "`" not in body
+    assert draft["disclaimer"] in body and analysis["disclaimer"] in body
+    assert "No government registry" in body and "RBI" in body
+    packet = json.loads(
+        client.post("/generate-notice", json={**request, "format": "json"}).json()["body"]
+    )
+    assert packet["invoice"]["amount"] == "250000.00 INR"
+    assert len(packet["other_options"]) == 2 and packet["calculation_audit"] == breakdown
+    assert packet["language"] == draft["language"]
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        (0.01, "₹0.01"),
+        (900, "₹900.00"),
+        (1200, "₹1,200.00"),
+        (268305.29, "₹2,68,305.29"),
+        (12345678.90, "₹1,23,45,678.90"),
+    ],
+)
+def test_notice_amount_grouping(value, expected):
+    from app.services.notice import _rupees
+
+    assert _rupees(value) == expected
