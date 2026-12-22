@@ -1,0 +1,20 @@
+{
+  "quality_dispute": [
+    "Defective goods rejected on inspection", "Products failed quality control", "damaged items returned", "material not as per specification", "poor quality defects in batch", "wrong grade broken pieces", "rejected goods after testing", "quality issue please replace", "goods were damaged in transit", "माल खराब निकला", "गुणवत्ता ठीक नहीं है", "सामान टूटा हुआ आया", "जाँच में माल अस्वीकृत", "दोषपूर्ण सामग्री वापस भेजी", "खराब गुणवत्ता"
+  ],
+  "short_supply": [
+    "received fewer units than ordered", "short delivery missing goods", "quantity shortage", "some cartons missing", "only part of order supplied", "short supply of material", "challan shows more quantity than received", "several pieces short", "missing boxes in shipment", "माल कम मिला", "मात्रा कम है", "पूरा सामान नहीं आया", "पेटियाँ कम आई हैं", "आपूर्ति अधूरी है", "चालान में मात्रा ज्यादा है"
+  ],
+  "rate_mismatch": [
+    "unit price differs from purchase order", "invoice rate mismatch", "overcharged price", "rate is higher than agreed", "wrong unit rate", "billed above quoted price", "price difference in PO", "billing rate incorrect", "contract price not followed", "दर गलत है", "कीमत ज्यादा लगाई", "बिल में दर अलग है", "तय दाम से अधिक", "खरीद आदेश से कीमत अलग", "प्रति इकाई दर में अंतर"
+  ],
+  "delay_tactic": [
+    "please allow more time", "will pay next week", "payment postponed again", "funds expected next month", "need an extension to pay", "release payment later", "waiting for cash flow", "another month to pay", "payment deferred", "अगले महीने भुगतान करेंगे", "कुछ और समय चाहिए", "भुगतान बाद में करेंगे", "अभी पैसे नहीं हैं", "अगले हफ्ते पैसे देंगे", "कुछ दिन और दें"
+  ],
+  "procedural_objection": [
+    "council has no jurisdiction", "limitation period expired", "missing signed delivery challan", "invoice not submitted", "registration invalid", "purchase order missing", "send proof of delivery", "claim is time barred", "dispute maintainability", "documents incomplete", "क्षेत्राधिकार नहीं है", "दस्तावेज अधूरे हैं", "पंजीकरण अमान्य है", "समय सीमा समाप्त", "चालान पर हस्ताक्षर नहीं हैं", "डिलीवरी का प्रमाण भेजें"
+  ],
+  "other": [
+    "payment made in full", "goods delivered in full", "thank you for the invoice", "no quality issues", "approved and paid", "quantity matches order", "received all items in good condition", "no objection", "price as agreed", "please call me", "माल पूरा मिला", "भुगतान कर दिया", "कोई आपत्ति नहीं", "सभी सामान सही हैं", "धन्यवाद", "दर सही है"
+  ]
+}

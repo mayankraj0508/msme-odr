@@ -178,7 +178,12 @@ def analyze_settlement(request: DisputeAnalyzeRequest) -> DisputeAnalysisRespons
         ),
         settlement_options=options,
         cited_rules=retrieve_rules(
-            "Section 15 payment acceptance Section 16 interest monthly rests Section 18 conciliation"
+            "Section 15 payment acceptance Section 16 interest monthly rests Section 18 conciliation "
+            + (
+                "written agreement"
+                if request.extracted_data.has_written_agreement
+                else "appointed day"
+            )
         ),
         disclaimer=DISCLAIMER,
     )

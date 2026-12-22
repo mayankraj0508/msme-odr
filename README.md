@@ -2,7 +2,7 @@
 
 This stateless FastAPI MVP reads a single INR invoice with optional payments, credit notes and disputes, estimates delayed-payment interest for an eligible micro or small supplier, compares three proposals and drafts a Section 18 conciliation notice. It does not verify eligibility, send a notice, file a reference or issue a Council award. Seek professional review before relying on the figures or terms.
 
-**What the system does** — Fixed rules calculate the estimates and proposals. TF-IDF ranks three bundled legal summaries against fixed English queries. All three are returned as deterministic reference material. The ranking does not change the calculation. No LLM reasons about the case or gives legal advice. GSTIN and Udyam checks are offline, rates are supplied locally, and Samadhaan filing is separate.
+**Version 0.7.0** adds bilingual source retrieval, objection classification, field evidence and a constrained notice editor. The bundled models run offline on CPU. Vision and external wording selection require explicit opt-in. GSTIN and Udyam checks remain offline, bank rates are supplied locally and Samadhaan filing is separate.
 
 ## Run locally
 
@@ -20,8 +20,8 @@ On Windows PowerShell activate with `.\.venv\Scripts\Activate.ps1`. Open [the UI
 ## Demonstrate the workbench
 
 1. Open `/ui`, choose **Try a sample invoice** or upload a synthetic invoice. The demo uses the real multipart route. The sample GSTINs intentionally fail checksum validation. **Enter manually** opens the same review form without a PDF, including after a failed upload.
-2. Check the named supplier and billed buyer against the PDF. Swap roles moves the GSTINs too. Edit the gross amount and dates, record adjustments, confirm both roles, and open the calculation audit. Check only documents you actually hold. The checklist is informal and does not establish eligibility.
-3. Select a proposal, recipient and output format. Use the EN/हिंदी toggle without losing form state. The main draft, legal summaries and some server diagnostics remain in English. The Hindi summary in each notice is informational. Preview, copy Markdown, download the draft or case JSON, or print. None of these actions files or delivers anything.
+2. Check the named supplier and billed buyer against the PDF. Swap roles moves the GSTINs too. Edit the gross amount and dates, record adjustments, confirm both roles, check any flagged fields against the invoice, and open the calculation audit. Check only documents you actually hold. The checklist is informal and does not establish eligibility.
+3. Select a proposal, recipient and output format. Use the EN/हिंदी toggle without losing form state. Open **Legal sources & search** or **Objection & evidence check** for advisory context. Some server diagnostics remain in English. The Hindi discussion draft is informational. Preview, copy Markdown, download the draft or case JSON, or print. None of these actions files or delivers anything.
 4. Errors preserve the last successful result and edits. Replacing an existing invoice requires confirmation. Changes invalidate dependent results. Refreshing or closing the tab clears the session. Downloaded files contain names, invoice details and amounts. Store them securely.
 
 ### Reproduce the two deadline scenarios
@@ -149,6 +149,66 @@ For instalments divide total paise by n. The first remainder payments get one ex
 
 The **fairness score** measures interest split symmetry alone. With W = I − H, the score is `round_half_up(100 × (I − abs(H − W)) / I)` to the nearest integer. If I is zero all offers score 100. For INR 300 of interest the scores are 100, 67 and 0. Full recovery scoring zero means an entirely one-sided allocation of interest, with no judgment on the validity of the claim. The API returns the maximum as the headline and the UI and Notice JSON show the selected score. The separate `risk_level` is a delay band only. Zero days is low, 1–45 medium, above 45 high. The 45-day benchmark uses one maximum written credit window for comparison. It does not extend D or predict outcomes.
 
+## Document review and advisory tools
+
+The interest service and settlement formulas remain the sole financial authority. The notice route replays the ledger and comparison, including invoice identity, parties, offer details and citations. The advisory layer cannot change them. Model responses are never merged into an invoice or sent to the calculator.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `ENABLE_LAYOUT` | 1 | Match extracted values to native words or local OCR coordinates. Disabling this skips optional location matching. |
+| `ENABLE_OCR` | 0 | Use the existing locally installed English Tesseract executable on likely scans. |
+| `ENABLE_HYBRID_RAG` | 1 | Use the bundled dense projection and BM25. Set to 0 for local TF-IDF with lexical checks. |
+| `ENABLE_TRIAGE_MODEL` | 1 | Use bundled logistic regression. Set to 0 for keyword and quantity rules. |
+| `ENABLE_VLM`, `VLM_MODEL` | 0, empty | Allow vision cross-checks only on multipart requests with `use_vision=true`. |
+| `ENABLE_COPILOT`, `COPILOT_MODEL` | 0, empty | Allow a constrained wording choice only on notice requests with `use_copilot=true`. |
+| `AI_BASE_URL`, `AI_API_KEY` | empty | Server-controlled OpenAI-compatible API root, including any required `/v1`, and optional bearer credential. |
+
+Flags use 1 or 0. External providers require a configured model name and HTTPS, except HTTP on loopback for development. The gateway appends `/chat/completions`, requests JSON, rejects redirects, uses an eight-second socket timeout and caps responses at 64 KiB. `GET /capabilities` describes configuration only. It neither returns credentials nor probes providers. The browser exposes separate opt-ins. Enabling a provider on a public deployment lets clients request billable work. First restrict access, enforce quotas, review data processing and obtain permission. Render needs no new dependencies, model downloads or keys.
+
+### Step 1 · Review the original
+
+The UI submits `review_document=true` to `/upload-case`. The additive `document_review` object contains per-field evidence, `review_fields`, mode and warnings. A page is one-based. A bbox is [left, top, right, bottom] in 0–1 page coordinates from the top left. Unknown locations return null. Matches are limited to 3,000 words per page and may point to another instance of a repeated value.
+
+- Located text scores at most 0.95. Unlocated values and ambiguous totals score 0.55. OCR is capped at 0.75. These are review heuristics. No calibrated accuracy is implied.
+- Scores below 0.80, conflicting identity evidence, e-way documents and unassigned GSTINs require review. A flagged upload has no estimate. Check the original, correct any fields and send the extracted object with `fields_confirmed=true` to `/review-case`. Reconfirm after changes. Legacy upload clients omitting both switches retain the original estimate behaviour. All confirmations are stateless and client-supplied.
+- Vision sends up to two page images, including any personal data visible on them. Suggestions require valid page coordinates and a field allow-list. Disagreements appear separately from editable values. A scan with only model evidence returns 422 with suggestions when available. Use **Enter manually** to review those suggestions. No model-only claim is created.
+
+### Step 2 · Check the evidence
+
+`POST /research` accepts `{"query":"धारा 16 में ब्याज कैसे लगता है?"}`. Each hit carries English and Hindi notes, source, URL, section, kind, chunk ID, score and abstention flag. An abstention returns no citations and an explanation. The [12 bilingual summaries](app/data/legal.json) cover MSMED provisions reproduced in the Mahakali Foods judgment, historical RBI guidance, and two Council matters as reported in Supreme Court decisions. The linked transcripts are secondary reproductions. The Jaipur order was set aside. These are research notes, with no claim of complete or current coverage.
+
+Search combines BM25-style term saturation (35%), cosine similarity in a 10-dimensional latent semantic space (30%), query coverage (25%) and keyword support (10%). Explicit section matches receive a score of 0.9 plus 10% of that result. A lexical evidence gate, minimum 0.30 and a relative cut at 90% of the best score suppress weak matches. Recognised section anchors survive the relative cut. The scores indicate relevance only. Search abstains on unsupported sections, selected unrelated laws and requests for live information. These filters are heuristic. Research queries and triage suggestions never become authoritative notice citations.
+
+`POST /triage` accepts `{"kind":"challan","text":"Ordered 70 received 55","available":["purchase_order"]}`. Supported kinds are `challan`, `reply` and `objection`. Enter a redacted excerpt separately from private Step 1 notes. The service classifies it with a 2,048-feature character and word model trained on 92 authored examples. Weak scores below 0.40 fall back to rules. Quantity discrepancies and explicit negatives have separate checks. A timing request (`delay_tactic`) carries no finding of intent. The checklist subtracts documents marked as available. All six labels, including `other`, are advisory.
+
+### Step 3 · Verify the draft
+
+English drafts and Hindi discussion text use the same server-side dates, rounded amounts, roles and selected option. Each overdue draft includes a bilingual trade-off brief. The optional editor receives a limited ledger snapshot, role, approved text choices and legal notes. It receives no party names, invoice number, uploaded pixels or private statements. It selects an opening and the emphasis of a paired brief. The post-generation verifier checks ordered money, dates, section mentions, other numbers, ordered citation IDs and exact approved text. Any unsupported wording, malformed response or provider failure selects the local template and reports warnings under `verification`. Only trusted server strings are rendered. Verified here means consistency with the recomputed case and approved sources. It gives no assurance of legal entitlement, registry status or document authenticity.
+
+## Reproduce the development benchmark
+
+```sh
+python -m evals.run --repeat 5
+# On a machine with English Tesseract installed
+python -m evals.run --ocr --repeat 5
+```
+
+The CLI disables external calls and guards the provider transport. [Fixtures](evals/fixtures.json) include six synthetic invoice layouts, 27 legal questions with two de-identified paraphrases of publicly reported matters, and 18 synthetic excerpts. No confidential invoices were collected. The optional scan test rasterises the same invoices at 150 dpi. The runner scores exact labelled field values, first-hit retrieval, returned citations against acceptable IDs and bundled source metadata, abstention precision and recall, triage labels and bilingual numeric consistency across three proposals per invoice. Drafting uses fixed gold inputs to isolate it from extraction errors.
+
+The runner reports nearest-rank p95 elapsed milliseconds for each service operation. PDF creation, browser/network time and Render cold starts are excluded. Accuracy denominators count unique examples once. The offline cost metric covers external model charges only. Repetitions improve timing resolution. They add no independent evidence. These development cases informed tuning. The baselines use this release's fallback modes over the same inputs and corpus.
+
+To rebuild the small JSON weights in a separate training environment with the project dependencies, install `numpy==2.3.5` and `scikit-learn==1.8.0` and run `python -m evals.train`. Retrain after changing the corpus or features. Training reads only `app/data/legal.json` and `app/data/triage.json`. The runtime uses the Python standard library for model inference.
+
+### Known limitations
+
+- Clean synthetic scans are easier than rotated, noisy, multilingual and handwritten originals. Evidence scores need calibration on independently labelled documents.
+- The corpus has no live law updates or authoritative collection of Council orders. Have qualified counsel verify the source and the draft. Registry, eligibility, rate history and filing checks remain manual.
+- Short excerpts, mixed objections, indirect phrasing and unfamiliar terminology can lead to wrong labels or missed citations. There is no validated prediction of recovery, settlement rate or case outcome.
+- External providers are optional. The automated suite exercises the wire format and verifier with simulated responses. Validate the selected models, costs, privacy and latency separately before enabling them.
+
+
+On the bundled development set, hybrid retrieval found the expected first source for 17 of 18 answerable questions. TF-IDF found 15. The trained classifier plus rules matched 16 of 18 labels, compared with 14 for rules alone. The system abstained on all nine unsupported questions and one answerable Hindi question. Both remaining triage misses were classified as `other`.
+
 ## Verification
 
 Run from the repository root in an activated development environment.
@@ -157,11 +217,11 @@ Run from the repository root in an activated development environment.
 python -m pytest -q
 python tests/test_deploy_smoke.py
 python tests/test_day3_flow.py
-ruff check app scripts tests
+ruff check app scripts tests evals
 node --check frontend/app.js
 ```
 
-Expect 210 passing tests with English Tesseract installed (the optional OCR integration test skips when the executable is absent), two PASS lines, no Ruff findings and no Node output. With a server running, check real Chromium at desktop and mobile widths.
+Expect 258 passing tests with English Tesseract installed (optional OCR tests skip when the executable is absent), two PASS lines, no Ruff findings and no Node output. With a server running, check real Chromium at desktop and mobile widths.
 
 ```sh
 python -m pip install playwright
@@ -176,11 +236,11 @@ Alternatively set `CHROMIUM_PATH` to an installed Chromium executable. Expect fi
 1. Connect `mayankraj0508/msme-odr` branch `main` at the repository root. Apply `render.yaml` or confirm the existing service has equivalent settings. Verify the deployed commit in the Render dashboard. An existing manual service may ignore Blueprint changes.
 2. Build with `pip install -r requirements.txt` on Python 3.12.14. Start with `uvicorn app.main:app --host 0.0.0.0 --port $PORT`. The Procfile uses the same command. Set the health path to `/health`.
 3. Keep `ENABLE_OCR=0` unless the installation and resource budget are verified. Set `RBI_BANK_RATE_PERCENT` to a verified value before relying on estimates. Leave `ALLOWED_ORIGINS` empty for same-origin use or supply comma-separated exact browser origins. Render’s RENDER_EXTERNAL_URL is always included when set. The Blueprint lists `https://msme-odr.onrender.com`. Avoid wildcard access. Local overrides can go in an untracked `.env` file.
-4. After a successful build and deploy, run the checks below. Expect HTTP 200 throughout, JS and CSS media types, version 0.6.1 and all five browser PASS lines. Allow for a cold start.
+4. After a successful build and deploy, run the checks below. Expect HTTP 200 throughout, JS and CSS media types, version 0.7.0 and all five browser PASS lines. Allow for a cold start.
 
 ```sh
 base=https://msme-odr.onrender.com
-for path in / /health /docs /ui /app.js /styles.css; do
+for path in / /health /docs /ui /app.js /styles.css /capabilities; do
   curl -fsS -o /dev/null -w "$path %{http_code} %{content_type}\n" "$base$path"
 done
 curl -fsS "$base/"

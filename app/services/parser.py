@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -53,15 +54,16 @@ class ReaderBusyError(RuntimeError):
     """The memory-limited reader is already handling another invoice."""
 
 
-def _read_pdf(pdf_bytes: bytes) -> dict:
+def _read_pdf(pdf_bytes: bytes, *, vision=False) -> dict:
     """Bound native reader concurrency and execution time on a small instance."""
     try:
         if not _READER_LOCK.acquire(timeout=2):
             raise ReaderBusyError("The PDF reader is busy. Retry in a moment.")
         try:
             process = subprocess.run(
-                [sys.executable, str(_READER)],
+                [sys.executable, str(_READER), *(["--vision"] if vision else [])],
                 input=pdf_bytes,
+                env={k: v for k, v in os.environ.items() if k != "AI_API_KEY"},
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 timeout=12,
@@ -81,18 +83,31 @@ def extract_pdf_text(pdf_bytes: bytes) -> str:
     return _read_pdf(pdf_bytes)["text"]
 
 
-def parse_invoice_pdf(pdf_bytes: bytes) -> InvoiceData:
+class ManualReviewRequired(ValueError):
+    def __init__(self, document):
+        self.document = document
+        super().__init__(
+            "Use manual entry and check the original. No reliable searchable PDF total."
+        )
+
+
+def parse_invoice_pdf(pdf_bytes: bytes, *, vision=False) -> InvoiceData:
     """Parse invoice bytes into InvoiceData."""
-    result = _read_pdf(pdf_bytes)
+    result = _read_pdf(pdf_bytes, vision=vision)
+    if result.get("unreadable"):
+        raise ManualReviewRequired(result)
     try:
         invoice = parse_invoice_text(result["text"])
     except ValueError as exc:
+        if vision and str(exc).startswith("No positive INR invoice amount found"):
+            raise ManualReviewRequired(result) from exc
         if result["method"] != "text":
             raise ValueError(
                 "OCR could not reliably read the invoice. Export a searchable PDF with a labelled INR total."
             ) from exc
         raise
     invoice.extraction_method = result["method"]
+    invoice._document = result
     if result["method"] != "text":
         invoice.extraction_notes.append(
             "OCR was used. Check every digit, date and party against the original."
@@ -115,6 +130,14 @@ def parse_invoice_text(text: str) -> InvoiceData:
         r"(?i)₹|\b(?:INR|Rs)\b", cleaned
     ):
         raise ValueError("Only INR invoices are supported.")
+    # Distinguish a monetary adjustment below a numbered invoice from a credit document.
+    numbered = re.search(r"(?im)^(?:invoice|inv\.?) *(?:no\b|number\b|#)", cleaned)
+    if numbered:
+        cleaned = cleaned[: numbered.start()] + re.sub(
+            r"(?im)^credit note *: *(?=(?:inr|rs\.?|₹)? *\d[0-9,.]* *$)",
+            "Credit applied: ",
+            cleaned[numbered.start() :],
+        )
     if re.search(r"(?im)^(?:gst |tax )?credit note(?: *[:#].*| +(?:no\.?|number|#).*)?$", cleaned):
         raise ValueError(
             "This is a credit note. Upload the original invoice and enter the dated credit in Step 1."
@@ -172,6 +195,8 @@ def _normalize_text(text: str) -> str:
 
 
 def _invoice_number(text: str) -> str | None:
+    # A transport reference is not the tax invoice number.
+    text = re.sub(r"(?i)\be[- ]?way\s*bill\b", "transport reference", text)
     matches = re.findall(
         r"(?im)\b(?:invoice|inv\.?|bill) *(?:number\b|no\b\.?|#) *(?:[:#-] *)?"
         r"(?:\n)?([\w][\w./-]{0,99})",

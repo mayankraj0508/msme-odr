@@ -5,7 +5,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
@@ -17,20 +17,26 @@ from app.schemas import (
     CaseUploadResponse,
     DisputeAnalysisResponse,
     DisputeAnalyzeRequest,
+    EvidenceRequest,
     InterestBreakdown,
     InvoiceData,
     NoticeGenerateRequest,
     NoticeGenerateResponse,
+    SearchRequest,
 )
+from app.services import gateway
 from app.services.interest import IST, calculate_interest
-from app.services.notice import UnknownOptionError, build_notice
-from app.services.parser import ReaderBusyError, parse_invoice_pdf
-from app.services.rag import retrieve_rules
+from app.services.models import enabled
+from app.services.notice import build_notice
+from app.services.parser import ManualReviewRequired, ReaderBusyError, parse_invoice_pdf
+from app.services.rag import retrieve_rules, search
 from app.services.settlement import analyze_settlement
+from app.services.triage import classify
+from app.services.vlm_parser import inspect_document
 
 app = FastAPI(
     title="MSME Online Dispute Resolution API",
-    version="0.6.1",
+    version="0.7.0",
     description="Estimate delayed payment interest, compare offers and draft a conciliation notice.",
 )
 
@@ -111,6 +117,30 @@ async def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
+@app.get("/capabilities")
+def capabilities():
+    return {
+        "vision": gateway.available("VLM"),
+        "copilot": gateway.available("COPILOT"),
+        "layout": enabled("ENABLE_LAYOUT", True),
+    }
+
+
+@app.post("/research")
+def research(payload: SearchRequest):
+    return search(payload.query)
+
+
+@app.post("/triage")
+def triage(payload: EvidenceRequest):
+    return classify(payload)
+
+
+def require_review(invoice):
+    if invoice.review_fields and not invoice.fields_confirmed:
+        raise ValueError("Check the flagged fields against the original and confirm your review.")
+
+
 @app.post("/upload-case")
 def upload_case(
     file: Annotated[UploadFile, File()],
@@ -120,6 +150,8 @@ def upload_case(
     acceptance_date: Annotated[
         date | None, Query(description="Verified acceptance or deemed acceptance date.")
     ] = None,
+    review_document: Annotated[bool, Form()] = False,
+    use_vision: Annotated[bool, Form()] = False,
 ) -> CaseUploadResponse:
     filename = file.filename or ""
     if not filename.lower().endswith(".pdf"):
@@ -139,23 +171,36 @@ def upload_case(
         raise HTTPException(400, "File is empty or is not a PDF.")
     if acceptance_date and not 2006 <= acceptance_date.year <= 9998:
         raise HTTPException(422, "Check the acceptance date.")
+    vision = use_vision and gateway.available("VLM")
     try:
-        invoice = parse_invoice_pdf(content)
+        invoice = parse_invoice_pdf(content, vision=True) if vision else parse_invoice_pdf(content)
         if has_written_agreement:
             invoice.has_written_agreement = True
         if acceptance_date:
             invoice.acceptance_date = acceptance_date
+    except ManualReviewRequired as exc:
+        review = inspect_document(None, exc.document, vision=vision)
+        return JSONResponse(
+            status_code=422, content={"detail": str(exc), "document_review": review.model_dump()}
+        )
     except ReaderBusyError as exc:
         raise HTTPException(503, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
-    # Preserve successful extraction when the statutory clock cannot be established.
+    review = inspect_document(invoice, invoice._document, vision=vision)
+    if use_vision and not vision:
+        review.warnings.append("Vision disabled. Only the local parser checked this document.")
+    # Preserve existing API clients. The workbench opts into pre-calculation review.
+    if review_document or use_vision:
+        invoice.review_fields = review.review_fields
     try:
+        require_review(invoice)
         breakdown = calculate_interest(invoice)
     except ValueError as exc:
         invoice.extraction_notes.append(str(exc))
         breakdown = None
     return CaseUploadResponse(
+        document_review=review,
         filename=filename,
         amount_basis=invoice.amount_basis,
         identifier_checks=invoice.checks,
@@ -171,6 +216,7 @@ def upload_case(
 def review_case(invoice: InvoiceData) -> InterestBreakdown:
     """Recalculate from reviewed fields without another file transfer."""
     try:
+        require_review(invoice)
         return calculate_interest(invoice)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
@@ -184,6 +230,7 @@ def _verify_case(payload: CaseInput) -> None:
             422, "A future estimate date is not supported. Recalculate the invoice."
         )
     try:
+        require_review(payload.extracted_data)
         expected = calculate_interest(payload.extracted_data, payload.interest_breakdown.as_of)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
@@ -232,7 +279,7 @@ def generate_notice(payload: NoticeGenerateRequest) -> NoticeGenerateResponse:
         raise HTTPException(422, "Inconsistent settlement analysis. Compare options again.")
     try:
         return build_notice(payload)
-    except UnknownOptionError as exc:
+    except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 
 

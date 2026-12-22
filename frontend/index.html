@@ -12,7 +12,7 @@
     <header>
       <div class="wrap bar">
         <div class="brand">
-          <img src="/ui/icon.svg" width="38" height="38" alt="" />MSME ODR <small>v0.6.1</small>
+          <img src="/ui/icon.svg" width="38" height="38" alt="" />MSME ODR <small>v0.7.0</small>
         </div>
         <div class="actions">
           <span id="health" role="status">Checking</span>
@@ -125,6 +125,9 @@
                   </button>
                 </div>
               </div>
+              <label class="consent" hidden><input id="vision-opt" type="checkbox" />
+                <span data-hi="जाँच के लिए इस PDF के पहले दो पन्ने बाहरी विज़न सेवा को भेजें। अनुमति होने पर ही चुनें।">Send up to two PDF pages to the configured vision provider for cross-checking. Select only with permission.</span>
+              </label>
               <div class="demo">
                 <span data-hi="पहली बार यहाँ आए हैं?">Exploring the workbench?</span>
                 <button class="link" type="button" id="sample" disabled>
@@ -140,14 +143,18 @@
               </div>
               <p id="source"></p>
               <div id="notes"></div>
+              <details id="field-report" hidden>
+                <summary id="field-head"></summary>
+                <small data-hi="अंक केवल मिलान का संकेत हैं। मूल चालान से जाँचें।">Heuristic scores describe the original extraction. Check against your PDF.</small>
+                <div id="field-badges"></div>
+              </details>
               <p
                 class="sample-note"
                 id="sample-note"
                 hidden
-                data-hi="यह एक नमूना चालान है। दोनों काल्पनिक GSTIN में जानबूझकर गलत चेकसम रखे गए हैं। आप आगे बढ़ सकते हैं।"
+                data-hi="यह एक नमूना चालान है। दोनों काल्पनिक GSTIN के चेकसम गलत हैं। आगे बढ़ने के लिए नीचे जाँच की पुष्टि करें।"
               >
-                Sample invoice · Both fictional GSTINs intentionally fail the checksum check. You can
-                continue.
+                Sample invoice · Both fictional GSTINs intentionally fail the checksum check. Confirm your review below.
               </p>
               <div class="fields">
                 <label
@@ -259,6 +266,10 @@
                   /></label>
                 </div>
               </details>
+              <label class="consent" id="review-consent" hidden>
+                <input id="fields-confirm" type="checkbox" />
+                <span id="review-label"></span>
+              </label>
               <div class="actions end">
                 <button type="button" id="review-btn" data-hi="फिर गणना करें">Recalculate</button>
                 <button class="primary" id="analyze-btn" aria-describedby="compare-hint" disabled>
@@ -331,6 +342,35 @@
               recovery odds or legal entitlement.
             </p>
           </details>
+          <details class="research" id="sources">
+            <summary data-hi="कानूनी स्रोत और खोज">Legal sources &amp; search</summary>
+            <p data-hi="स्थानीय सारांश • अंक खोज से मेल दिखाते हैं। मूल स्रोत की जाँच करें।">Local summaries · Scores indicate relevance. Check the source before relying on it.</p>
+            <div id="basis" class="sources"></div>
+            <label><span data-hi="अंग्रेज़ी या हिंदी में विषय खोजें">Find a topic in English or Hindi</span>
+              <input type="search" id="query" maxlength="1500" placeholder="Section 15 · भुगतान की समय सीमा" />
+            </label>
+            <button type="button" id="research-btn" data-hi="स्थानीय स्रोत खोजें">Search local sources</button>
+            <div id="results" aria-live="polite"></div>
+          </details>
+          <details class="research" id="evidence">
+            <summary data-hi="खरीदार की आपत्ति और ज़रूरी साक्ष्य">Objection &amp; evidence check</summary>
+            <p data-hi="पहचान हटा कर अंश भेजें। केवल सुझाव हैं। गणना और नोटिस पर कोई असर नहीं पड़ेगा।">Enter a redacted excerpt for local classification on the server. This advice never changes your ledger or draft.</p>
+            <label><span data-hi="दस्तावेज़ का प्रकार">Document type</span>
+              <select id="kind">
+                <option value="reply" data-hi="खरीदार का जवाब">Buyer reply</option>
+                <option value="challan" data-hi="डिलीवरी चालान">Delivery challan</option>
+                <option value="objection" data-hi="आपत्ति">Objection</option>
+              </select>
+            </label>
+            <label><span data-hi="दस्तावेज़ का अंश">Excerpt</span>
+              <textarea id="excerpt" rows="3" maxlength="4000"></textarea>
+            </label>
+            <button type="button" id="triage-btn" data-hi="साक्ष्य जाँचें">Check evidence</button>
+            <div id="triage" aria-live="polite"></div>
+          </details>
+          <label class="consent" hidden><input id="copilot-opt" type="checkbox" />
+            <span data-hi="भाषा चुनने के लिए सीमित रकम, तारीख और कानूनी स्रोत बाहरी मॉडल को भेजें। नाम और चालान संख्या नहीं भेजे जाएँगे।">Share amounts, dates, recipient role and references with the configured editor to select bilingual phrasing. Names and invoice ID stay private.</span>
+          </label>
           <div class="bar tools">
             <button class="back" data-hi="← चालान में बदलाव">← Edit invoice</button>
             <div class="actions">
@@ -405,6 +445,7 @@
               Case JSON includes reviewed inputs, calculations and all offers. Notice JSON contains the draft for the chosen recipient.
             </p>
             <p id="notice-meta"></p>
+            <p id="verification" role="status"></p>
             <article id="notice-body" lang="en"></article>
           </div>
         </section>

@@ -13,12 +13,13 @@ from app.schemas import (
     RuleSnippet,
     SettlementOption,
 )
+from app.services.copilot import compose
 
 LANGUAGE = {
     "draft": "English draft. Legislative references are summaries, not official quotations.",
-    "hi_summary": "यह अंग्रेज़ी मसौदे का संक्षिप्त सार है। इसे कानूनी सलाह या परिषद का फ़ैसला न मानें।",
+    "hi_summary": "यह सुलह के लिए तैयार हिंदी मसौदा है। क़ानून की आधिकारिक प्रति अलग से जाँचें। इसे कानूनी सलाह या परिषद का फ़ैसला न मानें।",
     "registry": "Offline syntax checks only. No government registry was queried.",
-    "method": "Fixed rules calculate the amounts. TF-IDF ranks local legal summaries. No LLM interprets the case.",
+    "method": "Fixed rules calculate the amounts. Local legal search uses BM25 and LSA with TF-IDF fallback. No LLM determines entitlement or calculates amounts.",
 }
 
 DISCLAIMER = (
@@ -50,6 +51,12 @@ def build_notice(request: NoticeGenerateRequest) -> NoticeGenerateResponse:
         subject = f"Date review only — {case_id}"
         selection_note = "Date review only. No terms proposed."
     packet = _packet(request, selected, case_id, subject, selection_note)
+    brief, verification = compose(request, selected, _rupees)
+    packet.update(brief=brief, verification=verification)
+    if brief:
+        packet["language"]["hi_notice"] = _hindi_notice(
+            request, case_id, brief["hi"], packet["language"]["hi_case"]
+        )
     body = _render(packet, request.format)
     return NoticeGenerateResponse(
         case_id=case_id,
@@ -60,6 +67,11 @@ def build_notice(request: NoticeGenerateRequest) -> NoticeGenerateResponse:
         subject=subject,
         language=packet["language"],
         body=body,
+        brief=brief,
+        verification=verification,
+        markdown_body=_render_markdown(packet)
+        if request.use_copilot and request.format != "markdown"
+        else None,
         cited_rules=list(request.analysis.cited_rules),
         disclaimer=DISCLAIMER,
     )
@@ -96,6 +108,21 @@ def _subject(role: str, invoice: InvoiceData, case_id: str) -> str:
         f"Conciliation notice under the MSMED Act, 2006 — {case_id} — "
         f"{invoice.seller} to {invoice.buyer}"
     )
+
+
+def _hindi_notice(request, case_id, brief, summary):
+    invoice = request.extracted_data
+    recipient = {
+        "buyer": f"खरीदार {invoice.buyer}",
+        "seller": f"आपूर्तिकर्ता {invoice.seller}",
+        "msefc": "सूक्ष्म एवं लघु उद्यम सुविधा परिषद",
+    }[request.recipient_role]
+    closing = (
+        "कृपया धारा 18 के तहत सुलह के इस अनुरोध पर विचार करें। इसे अभी दाखिल नहीं किया गया है।"
+        if request.recipient_role == "msefc"
+        else "कृपया चालान और भुगतान का मिलान करें। किसी रकम पर आपत्ति हो तो उसका कारण लिखकर भेजें और सुलह के लिए तारीख सुझाएँ।"
+    )
+    return f"सेवा में, {recipient}। चालान {case_id} के संबंध में सुलह का प्रस्ताव।\n\n{brief}\n\n{summary}\n\n{closing}"
 
 
 def _hindi_summary(request: NoticeGenerateRequest, offer: SettlementOption) -> str:
@@ -241,7 +268,7 @@ def _option_fields(option: SettlementOption, currency: str) -> dict:
 
 
 def _rule_fields(rule: RuleSnippet) -> dict:
-    return {"title": rule.title, "content": rule.content, "score": rule.score}
+    return rule.model_dump(mode="json")
 
 
 def _addressee(role: str, invoice: InvoiceData) -> str:
@@ -314,6 +341,7 @@ def _render_markdown(packet: dict) -> str:
         if first
         else "- No bank rate applied. No interest accrued."
     )
+    brief = packet["brief"]
     lines = [
         f"# {packet['subject']}",
         "",
@@ -321,6 +349,7 @@ def _render_markdown(packet: dict) -> str:
         "",
         packet["addressee"].strip(),
         "",
+        *([brief["opening"], ""] if brief else []),
         packet["request"],
         "",
         *(
@@ -331,13 +360,14 @@ def _render_markdown(packet: dict) -> str:
         f"## {offer['title']} · {_rupees(offer['total_payable'])}",
         "",
         schedule,
+        *(["", brief["en"]] if brief else []),
         "",
         f"- Interest included: {_rupees(offer['interest_payable'])}",
         f"- Interest forgone if agreed: {_rupees(offer['interest_forgone'])}",
         "",
         "## प्रस्ताव का सार",
         "",
-        language["hi_case"],
+        language.get("hi_notice", language["hi_case"]),
         "",
         language["hi_summary"],
         "",
@@ -373,6 +403,11 @@ def _render_markdown(packet: dict) -> str:
         "## Legal basis and limits",
         "",
         packet["statute"],
+        "",
+        *[
+            f"- {r['title']} · {r['source']} · {r['section']} [{r['chunk_id']}]"
+            for r in packet["cited_rules"]
+        ],
         "",
         language["draft"] + " " + language["registry"] + " " + language["method"],
         "",

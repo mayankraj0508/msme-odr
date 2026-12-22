@@ -1,0 +1,79 @@
+[
+  {
+    "id":"act-2b","section":"2(b)","type":"act","title":"Acceptance and written objections",
+    "en":"Check delivery or service completion. A written objection within fifteen days can shift acceptance to the day the supplier removes the objection. Verify those dates before estimating.",
+    "hi":"माल मिलने या सेवा पूरी होने की तारीख जाँचें। पंद्रह दिन के भीतर लिखित आपत्ति आने पर उसे दूर करने की तारीख महत्त्वपूर्ण हो सकती है।",
+    "terms":"deemed acceptance objection quality rejected defective challan goods receipt delivery GRN removal स्वीकृति आपत्ति दोष खराब गुणवत्ता चालान डिलीवरी"
+  },
+  {
+    "id":"act-15","section":"15","type":"act","title":"Payment deadline",
+    "en":"Payment is due by the date agreed in writing, subject to the 45-day cap from acceptance or deemed acceptance. Without written terms, payment must precede the appointed day.",
+    "hi":"लिखित समझौते में भुगतान की अवधि स्वीकृति या मानी गई स्वीकृति से 45 दिन से अधिक नहीं हो सकती। लिखित शर्तें न हों तो नियत दिन से पहले भुगतान होना चाहिए।",
+    "terms":"time limit 15 days 45 days credit period deadline payment due date late invoice written agreement समय सीमा देय तिथि कब कितने दिन भुगतान समझौता"
+  },
+  {
+    "id":"act-16","section":"16","type":"act","title":"Interest on delayed payment",
+    "en":"For delay under Section 15, Section 16 specifies compound interest with monthly rests at three times the RBI bank rate. Check the applicable notifications for each period.",
+    "hi":"भुगतान में देरी पर रिज़र्व बैंक की बैंक दर के तीन गुने पर मासिक चक्रवृद्धि ब्याज का प्रावधान है। हर अवधि की दर जाँचें।",
+    "terms":"interest calculation delayed payment monthly rests compounding bank rate RBI overdue तीन गुना मासिक ब्याज दर देरी कितना चक्रवृद्धि आरबीआई"
+  },
+  {
+    "id":"act-17","section":"17","type":"act","title":"Recovery of dues",
+    "en":"For goods supplied or services rendered, the buyer is liable for the amount due and interest under Section 16. Check the outstanding amount against the payment records.",
+    "hi":"माल या सेवा के लिए देय रकम और धारा 16 का ब्याज खरीदार की देनदारी में आते हैं। भुगतान का हिसाब मिलाएँ।",
+    "terms":"recovery liability outstanding dues unpaid principal part payment short supply quantity mismatch billed rate price balance बकाया वसूली मूलधन आंशिक भुगतान कम माल मात्रा कीमत"
+  },
+  {
+    "id":"act-18-1","section":"18(1)–(5) overview","type":"act","title":"Reference and conciliation",
+    "en":"Either party may refer a dispute about the amount due under Section 17 to the Facilitation Council. The Council conducts conciliation itself or refers it to an institution or centre. If conciliation fails, arbitration follows. The 90-day provision concerns a decision on the reference.",
+    "hi":"देय रकम पर विवाद हो तो कोई भी पक्ष सुविधा परिषद को मामला भेज सकता है। परिषद खुद सुलह करा सकती है या मामला किसी संस्था को भेज सकती है। सुलह विफल होने पर पंचाट की प्रक्रिया होती है। 90 दिन का प्रावधान निर्णय के लिए है।",
+    "terms":"conciliation mediation referral filing dispute MSEFC Samadhaan who file compromise settlement समाधान सुलह समझौता आवेदन कौन परिषद विवाद"
+  },
+  {
+    "id":"act-18-3","section":"18(3)","type":"act","title":"When conciliation fails",
+    "en":"After unsuccessful conciliation ends without settlement, the Council takes up arbitration or refers it to an institution or centre.",
+    "hi":"सुलह विफल होने और समझौता न होने पर परिषद स्वयं मध्यस्थ निर्णय की कार्यवाही करती है या इसे किसी संस्था को भेजती है।",
+    "terms":"failed conciliation arbitration arbitrator procedure unsuccessful पंचाट मध्यस्थता सुलह असफल विफल"
+  },
+  {
+    "id":"act-18-4","section":"18(4)","type":"act","title":"Territorial jurisdiction",
+    "en":"The provision addresses a supplier within the Council’s jurisdiction and a buyer located anywhere in India. Confirm the supplier’s location.",
+    "hi":"परिषद का क्षेत्राधिकार तय करते समय आपूर्तिकर्ता का स्थान जाँचें। खरीदार भारत में कहीं भी हो सकता है।",
+    "terms":"jurisdiction council supplier location state address venue district क्षेत्राधिकार स्थान राज्य पता अधिकारिता"
+  },
+  {
+    "id":"act-18-5","section":"18(5)","type":"act","title":"Decision period",
+    "en":"Section 18 specifies a ninety-day decision period from the reference. It gives no guaranteed payment date.",
+    "hi":"मामला भेजने से 90 दिन में निर्णय का प्रावधान है। इस अवधि में भुगतान की गारंटी नहीं है।",
+    "terms":"90 days decision timeline reference time disposal judgment कितने दिन निर्णय फैसला नब्बे समय"
+  },
+  {
+    "id":"rbi-2007","type":"circular","section":"Delayed payment to micro and small enterprises",
+    "title":"RBI circular on credit flow",
+    "source":"RBI/2006-2007/306 · 4 April 2007","url":"https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id=3391&Mode=0",
+    "en":"Historical circular to banks summarising written payment periods and delayed-payment obligations. Check current directions separately.",
+    "hi":"बैंकों के लिए इस पुराने परिपत्र में भुगतान की अवधि और देरी पर देनदारी का सार है। मौजूदा निर्देश अलग से जाँचें।",
+    "terms":"historical circular 2007 bank credit flow RBI परिपत्र पुराना बैंक ऋण"
+  },
+  {
+    "id":"rbi-2017","type":"direction","section":"5.6","title":"Bank working capital guidance",
+    "source":"RBI/FIDD/2017-2018/56 · MSME lending direction","url":"https://www.rbi.org.in/Scripts/BS_ViewMasDirections.aspx?id=11060",
+    "en":"The delayed-payment guidance advises banks on working-capital sub-limits for large borrowers to meet MSME purchase obligations.",
+    "hi":"इस निर्देश में बड़े कर्जदारों की कार्यशील पूँजी की सीमा में एमएसएमई को भुगतान के लिए अलग उपसीमा रखने की सलाह है।",
+    "terms":"bank working capital master direction sublimits borrowers कार्यशील पूँजी उपसीमा बैंक निर्देश"
+  },
+  {
+    "id":"jaipur-2012","type":"reported_order","section":"Civil Appeal 2899/2021 · para 13","title":"Jaipur Council order set aside",
+    "source":"Jharkhand Urja v State of Rajasthan · Supreme Court, 15 December 2021","url":"https://www.latestlaws.com/latest-caselaw/2021/december/2021-latest-caselaw-685-sc/",
+    "en":"The Court held the Jaipur Council’s 6 August 2012 payment order invalid. An unsuccessful conciliation could not substitute for arbitral proceedings. The Court left the merits open.",
+    "hi":"जयपुर परिषद के 6 अगस्त 2012 के आदेश को न्यायालय ने अमान्य माना। सुलह विफल होने पर भी पंचाट की प्रक्रिया आवश्यक थी। दावे के गुण-दोष तय नहीं हुए।",
+    "terms":"jaipur Rajasthan Jharkhand urja invalid order set aside procedure जयपुर राजस्थान आदेश रद्द झारखंड"
+  },
+  {
+    "id":"bhopal-442","type":"reported_order","section":"NSEFC 442/2012","title":"Bhopal Council award and jurisdiction",
+    "source":"Gujarat State Civil Supplies v Mahakali Foods · Supreme Court, 31 October 2022","url":"https://www.latestlaws.com/latest-caselaw/2022/october/2022-latest-caselaw-860-sc/",
+    "en":"The judgment records the Bhopal Council’s award and the buyer’s challenge to jurisdiction. This case history alone cannot establish jurisdiction for a different supplier.",
+    "hi":"फैसले में भोपाल परिषद के निर्णय और क्षेत्राधिकार पर खरीदार की आपत्ति का विवरण है। दूसरे मामले का क्षेत्राधिकार अलग से जाँचना होगा।",
+    "terms":"mahakali Bhopal Gujarat award challenge Madhya Pradesh jurisdiction महाकाली भोपाल गुजरात निर्णय"
+  }
+]

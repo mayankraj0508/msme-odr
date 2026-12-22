@@ -47,7 +47,7 @@ _SETTLED = re.compile(
     r"(?:paid in full|fully (?:paid|settled)|paid|settled)[. ]*$"
 )
 _PAID_ROW = re.compile(
-    r"(?im)^(?:amount paid|total paid|payment received|advance paid)\s*[:=-]?\s*(.+)$"
+    r"(?im)^(?:amount paid|total paid|payment received|advance paid|credit applied|credit note applied)\s*[:=-]?\s*(.+)$"
 )
 _NO_BALANCE = (
     "No positive INR invoice amount remains. The payable amount is zero or settled. "

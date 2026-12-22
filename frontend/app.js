@@ -59,6 +59,7 @@ async function api(path, body, timeout = 90000) {
     if (path.endsWith(".pdf") && res.ok) return await res.blob();
     const data = await res.json().catch(() => null);
     if (!res.ok || !data) {
+      if (path === "/upload-case") state.pendingReport = data?.document_review;
       const detail = data?.detail;
       const msg = Array.isArray(detail)
         ? detail.map((x) => x.loc?.slice(1).join(" ") + " " + x.msg).join(". ")
@@ -489,8 +490,8 @@ function audit() {
     node(
       "p",
       t(
-        "Fixed rules calculate interest and offers. TF-IDF ranks three local legal summaries by word overlap. No LLM interprets your case or gives legal advice.",
-        "ब्याज और प्रस्ताव की राशि तय नियमों से निकलती है। TF-IDF शब्दों के मिलान से कानून के तीन सारांशों का क्रम तय करता है। कोई भाषा मॉडल आपके मामले पर कानूनी राय नहीं देता।",
+        "Fixed rules calculate interest and offers. Local bilingual search uses BM25 and LSA with TF-IDF fallback. No LLM determines eligibility or gives legal advice.",
+        "ब्याज और प्रस्ताव की राशि तय नियमों से निकलती है। स्थानीय खोज में BM25 और LSA या TF-IDF का उपयोग होता है। कोई भाषा मॉडल आपके मामले पर कानूनी राय नहीं देता।",
       ),
     ),
   );
@@ -524,7 +525,187 @@ function badges() {
     $(key).className = status?.endsWith("_pass") ? "good" : status && status !== "missing" ? "warn" : "";
   }
 }
+// Original document evidence stays separate from editable case values.
+function reviewKeys() {
+  const needed = new Set(state.documentReview?.review_fields || []);
+  for (const key of ["invoice_number", "seller_gstin", "buyer_gstin"]) {
+    const current = field(key).value.trim();
+    const original = state.original[key] || "";
+    if (current !== original && (original || key !== "invoice_number")) needed.add(key);
+  }
+  return [...needed];
+}
+function fieldLabel(key) {
+  return field(key)?.parentElement.querySelector("span")?.textContent || key.replaceAll("_", " ");
+}
+function extractionReport() {
+  const report = state.documentReview;
+  const container = $("field-badges");
+  container.replaceChildren();
+  $("field-report").hidden =
+    !report ||
+    !(Object.keys(report.fields).length || report.warnings.length || report.review_fields.length);
+  if ($("field-report").hidden) return;
+  const count = report.review_fields.length;
+  $("field-head").textContent =
+    t("Extraction evidence", "चालान से मिली जानकारी") +
+    " · " +
+    (count ? t(count + " to check", count + " की जाँच करें") : t("View fields", "विवरण देखें"));
+  for (const w of report.warnings) container.append(node("p", w, "sample-note"));
+  for (const [key, f] of Object.entries(report.fields)) {
+    const row = node("div", "");
+    const needs = report.review_fields.includes(key);
+    row.append(
+      node("strong", fieldLabel(key)),
+      node(
+        "span",
+        Math.round(100 * f.confidence) + "% · " + f.source,
+        "tag " + (needs ? "warn" : "good"),
+      ),
+    );
+    if (f.page)
+      row.append(
+        node(
+          "span",
+          t("Page ", "पृष्ठ ") + f.page + " · " + f.bbox.map((x) => Math.round(100 * x) + "%").join(" / "),
+        ),
+      );
+    if (f.reason || f.suggestion)
+      row.append(node("p", [f.reason, f.suggestion].filter(Boolean).join(" · ")));
+    container.append(row);
+  }
+}
+function citations(root, items) {
+  root.replaceChildren();
+  for (const c of items) {
+    const row = node("div", "");
+    const link = node("a", c.source + " · " + c.section);
+    if (c.url.startsWith("https://")) {
+      link.href = c.url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+    }
+    row.append(
+      node("strong", c.title),
+      node("span", c.chunk_id + " · " + c.score.toFixed(2), "tag"),
+      node("p", t(c.content, c.hindi || c.content)),
+      link,
+    );
+    root.append(row);
+  }
+}
+function researchResult(root, r) {
+  if (!r) return;
+  if (r.abstention_flag) {
+    root.append(
+      node("p", t(r.reason, "स्थानीय स्रोतों में पर्याप्त जानकारी नहीं मिली। मूल दस्तावेज़ देखें।"), "sample-note"),
+    );
+    return;
+  }
+  const list = node("div", "", "sources");
+  citations(list, r.citations);
+  root.append(node("small", r.method), list);
+}
+function advice() {
+  $("results").replaceChildren();
+  $("triage").replaceChildren();
+  researchResult($("results"), state.search);
+  const a = state.triage;
+  if (!a) return;
+  const labels = {
+    quality_dispute: t("Quality objection", "गुणवत्ता पर आपत्ति"),
+    short_supply: t("Short delivery", "मात्रा कम मिली"),
+    rate_mismatch: t("Price mismatch", "दर में अंतर"),
+    procedural_objection: t("Procedural objection", "प्रक्रिया पर आपत्ति"),
+    delay_tactic: t("More time requested · intent unknown", "अधिक समय का अनुरोध · मंशा अज्ञात"),
+    other: t("Unclassified · review manually", "खुद जाँचें"),
+  };
+  const list = node("ul", "");
+  const hi = {
+    inspection_report: "जाँच रिपोर्ट",
+    written_objection: "लिखित आपत्ति",
+    delivery_proof: "डिलीवरी का प्रमाण",
+    purchase_order: "खरीद आदेश",
+    signed_challan: "हस्ताक्षरित चालान",
+    goods_receipt: "माल की रसीद",
+    quotation: "कोटेशन",
+    invoice: "चालान",
+    payment_ledger: "भुगतान रिकॉर्ड",
+    correspondence: "पत्राचार",
+    registration: "पंजीकरण",
+  };
+  for (const key of a.missing_evidence) list.append(node("li", t(key.replaceAll("_", " "), hi[key])));
+  $("triage").append(
+    node("strong", labels[a.label], "tag warn"),
+    node("small", a.method + (a.score ? " · " + a.score : "")),
+  );
+  if (a.flags.includes("low_support"))
+    $("triage").append(
+      node(
+        "p",
+        t("Low model support. Check the original wording.", "मॉडल का अनुमान कमज़ोर है। मूल पाठ जाँचें।"),
+      ),
+    );
+  if (a.flags.includes("quantity_difference"))
+    $("triage").append(node("p", t("Received fewer units than ordered.", "ऑर्डर से कम मात्रा मिली।")));
+  $("triage").append(
+    node(
+      "p",
+      a.missing_evidence.length
+        ? t("Records to check", "ये दस्तावेज़ जाँचें")
+        : t("Suggested records already marked", "सुझाए गए दस्तावेज़ पहले से चुने हैं"),
+    ),
+    list,
+  );
+  if (a.label !== "other") researchResult($("triage"), a.research);
+}
+function resetAdvice() {
+  state.triage = state.search = null;
+  $("excerpt").value = $("query").value = "";
+  $("kind").selectedIndex = 0;
+  $("evidence").open = $("sources").open = false;
+  advice();
+}
+$("query").oninput = () => {
+  state.search = null;
+  advice();
+};
+$("research-btn").onclick = () =>
+  run(async () => {
+    state.search = await api("/research", { query: $("query").value.trim() });
+    advice();
+  });
+$("kind").onchange = $("excerpt").oninput = () => {
+  state.triage = null;
+  advice();
+};
+for (const el of all("aside input")) el.addEventListener("change", $("excerpt").oninput);
+$("triage-btn").onclick = () =>
+  run(async () => {
+    const docs = ["invoice", "registration", "purchase_order", "delivery_proof", "payment_ledger"];
+    const available = docs.filter((key, i) => all("aside input")[i].checked);
+    state.triage = await api("/triage", {
+      text: $("excerpt").value.trim(),
+      kind: $("kind").value,
+      available,
+    });
+    advice();
+  });
+api("/capabilities")
+  .then((c) => {
+    for (const k of ["vision", "copilot"]) $(k + "-opt").parentElement.hidden = !c[k];
+  })
+  .catch(() => {}); // Optional controls stay hidden on older servers.
+
 function roleGate() {
+  const needed = reviewKeys();
+  $("review-consent").hidden = !needed.length;
+  $("review-label").textContent =
+    t("I checked these fields against the original", "मैंने मूल दस्तावेज़ से इनका मिलान कर लिया है") +
+    " · " +
+    needed.map(fieldLabel).join(", ");
+  const blocked = needed.length > 0 && !$("fields-confirm").checked;
+  $("review-btn").disabled = blocked;
   const name = (key) => field(key).value.trim().toLowerCase().replace(/\s+/g, " ");
   const seller = name("seller"),
     buyer = name("buyer");
@@ -542,6 +723,12 @@ function roleGate() {
       "विकल्प देखने के लिए ऊपर दोनों पक्षों की पुष्टि करें।",
     );
     target = $("confirm");
+  } else if (blocked) {
+    reason = t(
+      "Confirm the highlighted fields before calculation.",
+      "गणना से पहले चिह्नित जानकारी की पुष्टि करें।",
+    );
+    target = $("fields-confirm");
   } else if (!field("invoice_date").value && !field("acceptance_date").value) {
     reason = t("Enter an acceptance date or invoice date.", "स्वीकृति की तिथि या चालान की तिथि भरें।");
     target = field("acceptance_date");
@@ -587,6 +774,7 @@ function discardNotice() {
   stepHint();
 }
 function dirty(e) {
+  if (!e || e.target.id.startsWith("review-")) $("fields-confirm").checked = false;
   if (["review-seller", "review-buyer", "swap"].includes(e?.target?.id)) $("confirm").checked = false;
   if (e?.target === field("amount"))
     state.manualAmount = field("amount").valueAsNumber !== state.invoice.amount;
@@ -664,6 +852,8 @@ function edited() {
     data[key] = el.type === "number" ? (el.value ? el.valueAsNumber : null) : el.value.trim() || null;
     if (hints.includes(key) && data[key]) data[key] = data[key].toUpperCase();
   }
+  data.review_fields = reviewKeys();
+  data.fields_confirmed = $("fields-confirm").checked;
   data.has_written_agreement = field("agreement").checked;
   data.confirmed_roles = $("confirm").checked ? { seller: data.seller, buyer: data.buyer } : null;
   if (state.manualAmount) data.amount_source = "entered amount";
@@ -687,11 +877,15 @@ function extractedSource() {
       : `${originalFile} · ${state.invoice.extraction_method.toUpperCase()} · ${state.invoice.amount_source}`;
 }
 async function read(file, sample = false) {
+  state.pendingReport = null;
   $("upload").classList.add("failed");
   if (!file || !file.name.toLowerCase().endsWith(".pdf") || file.size > 5242880 || !file.size)
     throw new Error(t("Choose a non-empty PDF up to 5 MiB.", "5 MiB तक की PDF चुनें।"));
   const form = new FormData();
   form.append("file", file);
+  form.append("review_document", "true");
+  form.append("use_vision", String($("vision-opt").checked && !sample));
+  $("vision-opt").checked = false;
   const result = await api("/upload-case", form);
   startCase(result, file.name, sample);
 }
@@ -722,6 +916,13 @@ function startCase(result, filename, sample = false) {
   $("rate_periods").replaceChildren();
   state.invoice = result.extracted_data;
   state.invoice.raw_text_preview = "";
+  state.original = { ...state.invoice };
+  state.documentReview = result.document_review || null;
+  state.pendingReport = null;
+  $("copilot-opt").checked = false;
+  resetAdvice();
+  extractionReport();
+  $("field-report").open = !!state.documentReview?.review_fields.length;
   state.manualAmount = false;
   state.balanceSource = result.amount_basis === "balance";
   state.checks = result.identifier_checks;
@@ -750,6 +951,7 @@ $("manual").onclick = () => {
         disputed_amount: 0,
         has_written_agreement: false,
       },
+      document_review: state.pendingReport,
       identifier_checks: Object.fromEntries(hints.map((key) => [key, "missing"])),
       interest_breakdown: null,
     },
@@ -758,7 +960,11 @@ $("manual").onclick = () => {
   if (state.invoice?.extraction_method === "manual") field("seller").focus();
 };
 $("choose").onclick = () => $("invoice-file").click();
-$("invoice-file").onchange = fileLabel;
+$("invoice-file").onchange = () => {
+  state.pendingReport = null;
+  $("vision-opt").checked = false;
+  fileLabel();
+};
 $("drop").ondragover = (e) => {
   e.preventDefault();
   $("drop").classList.add("active");
@@ -770,7 +976,7 @@ document.ondrop = (e) => {
   $("drop").classList.remove("active");
   if (!busy && state.step === 1 && e.dataTransfer.files.length === 1) {
     $("invoice-file").files = e.dataTransfer.files;
-    fileLabel();
+    $("invoice-file").onchange();
   }
 };
 $("upload").onsubmit = (e) => {
@@ -871,6 +1077,7 @@ function matrix() {
         )
       : "",
   );
+  citations($("basis"), a.cited_rules);
   const risk = a.risk_level;
   $("risk").className = "tag " + { low: "good", medium: "warn", high: "danger" }[risk];
   $("risk").textContent = {
@@ -963,10 +1170,11 @@ function selection() {
   $("draft-hint").hidden = !!state.selected;
   summary();
 }
-for (const key of ["recipient-role", "notice-format"]) $(key).onchange = discardNotice;
+for (const key of ["recipient-role", "notice-format", "copilot-opt"]) $(key).onchange = discardNotice;
 function noticeRequest(format) {
   return {
     ...currentCase(),
+    use_copilot: $("copilot-opt").checked,
     analysis: state.analysis,
     selected_option_id: state.selected,
     recipient_role: $("recipient-role").value,
@@ -1010,7 +1218,7 @@ $("notice-btn").onclick = () =>
     const notice = await api("/generate-notice", noticeRequest(format));
     state.notice = notice;
     state.exportFailed = false;
-    state.markdown = format === "markdown" ? notice.body : "";
+    state.markdown = format === "markdown" ? notice.body : notice.markdown_body || "";
     state.view = format === "markdown" ? "preview" : "original";
     renderNotice();
     step(3);
@@ -1019,6 +1227,24 @@ $("notice-btn").onclick = () =>
 function renderNotice(printing = false) {
   const n = state.notice;
   if (!n) return;
+  const v = n.verification;
+  $("verification").className = "tag " + (v?.warnings.length ? "warn" : "good");
+  show(
+    "verification",
+    !v?.verified
+      ? t("Draft check unavailable", "मसौदे की जाँच उपलब्ध नहीं")
+      : v.warnings.length
+        ? t(
+            "Editor output blocked. Using verified template.",
+            "संपादक का सुझाव रोका गया। जाँचा हुआ मसौदा दिखाया गया है।",
+          ) +
+          " · " +
+          v.warnings.join(", ")
+        : (v.mode === "constrained_model"
+            ? t("Model wording checked", "मॉडल की भाषा जाँची गई")
+            : t("Template", "तय प्रारूप")) +
+          t(" · Ledger figures and references locked", " · रकम और संदर्भ सुरक्षित हैं"),
+  );
   const recipient = $("recipient-role").selectedOptions[0].textContent;
   $("notice-meta").replaceChildren(
     node("strong", "Discussion draft · सुलह का मसौदा"),
@@ -1137,6 +1363,9 @@ $("json").onclick = () => {
         selected_option_id: state.selected,
         recipient_role: n.recipient_role,
         language: n.language,
+        verification: n.verification,
+        brief: n.brief,
+        review_fields: invoice.review_fields,
         registry_verified: false,
         disclaimer: n.disclaimer,
         documents_marked: all("aside input:checked").map(
@@ -1164,6 +1393,8 @@ function language(lang) {
   healthLabel();
   readiness();
   if (state.invoice) {
+    extractionReport();
+    advice();
     extractedSource();
     roleGate();
     assumptions();

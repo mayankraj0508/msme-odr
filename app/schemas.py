@@ -10,6 +10,8 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    PrivateAttr,
+    StrictBool,
     StrictFloat,
     StrictInt,
     field_validator,
@@ -75,6 +77,11 @@ class Parties(Model):
 
 
 class InvoiceData(Model):
+    _document: dict = PrivateAttr(default_factory=dict)
+    review_fields: list[Annotated[str, Field(pattern=r"^[a-z_]{1,40}$")]] = Field(
+        default_factory=list, max_length=20
+    )
+    fields_confirmed: StrictBool = False
     seller: Name | None = None
     buyer: Name | None = None
     seller_gstin: Hint | None = None
@@ -170,10 +177,46 @@ class InterestBreakdown(Model):
 class RuleSnippet(Model):
     title: str
     content: str
-    score: StrictFloat = Field(description="TF-IDF cosine similarity against the dispute query.")
+    score: StrictFloat = Field(description="Local search relevance, not legal confidence.")
+    source: str = ""
+    section: str = ""
+    chunk_id: str = ""
+    url: str = ""
+    kind: str = ""
+    hindi: str = ""
+    abstention_flag: bool = False
+
+
+class SearchRequest(Model):
+    query: str = Field(min_length=1, max_length=1500)
+
+
+class EvidenceRequest(Model):
+    text: str = Field(min_length=1, max_length=4000)
+    kind: Literal["reply", "challan", "objection"] = "reply"
+    available: list[Annotated[str, Field(max_length=60)]] = Field(
+        default_factory=list, max_length=20
+    )
+
+
+class FieldEvidence(Model):
+    confidence: float = Field(ge=0, le=1)
+    page: int | None = Field(default=None, ge=1, le=20)
+    bbox: tuple[float, float, float, float] | None = None
+    source: str
+    reason: str = ""
+    suggestion: str | None = None
+
+
+class DocumentReview(Model):
+    fields: dict[str, FieldEvidence] = Field(default_factory=dict)
+    review_fields: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    mode: str = "layout"
 
 
 class CaseUploadResponse(Model):
+    document_review: DocumentReview | None = None
     filename: str
     amount_basis: Literal["balance", "gross"] = "gross"
     identifier_checks: dict[str, str]
@@ -224,6 +267,7 @@ class DisputeAnalysisResponse(Model):
 
 
 class NoticeGenerateRequest(CaseInput):
+    use_copilot: StrictBool = False
     analysis: DisputeAnalysisResponse
     selected_option_id: str | None = None
     format: Literal["markdown", "text", "json"] = "markdown"
@@ -231,6 +275,9 @@ class NoticeGenerateRequest(CaseInput):
 
 
 class NoticeGenerateResponse(Model):
+    verification: dict = Field(default_factory=dict)
+    brief: dict[str, str] = Field(default_factory=dict)
+    markdown_body: str | None = None
     case_id: str
     invoice_number: str | None = None
     selected_option_id: str

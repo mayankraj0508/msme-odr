@@ -1,0 +1,94 @@
+{
+  "invoices": [
+    {
+      "id":"standard",
+      "text":"Tax Invoice\nSupplier: Chinar Tools\nBuyer: River Ltd\nInvoice No: A/128\nInvoice Date: 10-03-2024\nDue Date: 09/04/2024\nHSN 886001\nCGST: 123.45\nGrand Total: Rs. 1,23,456.78",
+      "expected":{"seller":"Chinar Tools","buyer":"River Ltd","invoice_number":"A/128","invoice_date":"2024-03-10","due_date":"2024-04-09","amount":123456.78}
+    },
+    {
+      "id":"columns",
+      "text":"Supplier: Willow Ltd\nGSTIN: 27AAPFU0939F1ZV\nInvoice No: B-23\nInvoice Date: 2024-04-10\nNet Payable: 20,500.25",
+      "right":"Bill To: Copper Works\nGSTIN: 07AABCS1234F1Z5",
+      "expected":{"seller":"Willow Ltd","buyer":"Copper Works","seller_gstin":"27AAPFU0939F1ZV","buyer_gstin":"07AABCS1234F1Z5","invoice_number":"B-23","invoice_date":"2024-04-10","amount":20500.25}
+    },
+    {
+      "id":"wrapped",
+      "text":"Seller: Pine LLP\nCustomer: Lake Traders\nInvoice Number: M/34\nInvoice Date: 9 March 2024\nAcceptance Date: 10 March 2024\nInvoice Amount:\nINR 1,00,00,000.00",
+      "expected":{"invoice_number":"M/34","seller":"Pine LLP","buyer":"Lake Traders","invoice_date":"2024-03-09","acceptance_date":"2024-03-10","amount":10000000}
+    },
+    {
+      "id":"transport",
+      "text":"E-Way Bill No: 123456789012\nSupplier: Aqua Parts\nBuyer: Box Ltd\nInvoice No: EWB/45\nInvoice Date: 05/05/2024\nInvoice Total: 45,000",
+      "expected":{"seller":"Aqua Parts","buyer":"Box Ltd","invoice_number":"EWB/45","invoice_date":"2024-05-05","amount":45000}
+    },
+    {
+      "id":"credit",
+      "text":"Vendor: Brook Works\nBilled To: Coast Stores\nInvoice #: Z-123\nInvoice Date: 19 Aug 2024\nUDYAM-MH-02-1234567\nLine Total: 1250\nTotal: INR 1,500.15\nCredit note: 10.00",
+      "expected":{"seller":"Brook Works","buyer":"Coast Stores","invoice_number":"Z-123","invoice_date":"2024-08-19","udyam_number":"UDYAM-MH-02-1234567","amount":1500.15}
+    },
+    {
+      "id":"compact",
+      "text":"Supplier: Dune Supply\nBill To: East Retail\nInvoice No: COM/170\nDate: 31.12.2024\nAcceptance date: 2025-01-01\nPrincipal Amount: INR 42050.75",
+      "expected":{"seller":"Dune Supply","buyer":"East Retail","invoice_number":"COM/170","invoice_date":"2024-12-31","acceptance_date":"2025-01-01","amount":42050.75}
+    }
+  ],
+  "queries":[
+    ["Does a written objection change deemed acceptance?", ["act-2b"]],
+    ["लिखित शर्तों पर भुगतान की समय सीमा कितने दिन है", ["act-15"]],
+    ["How does monthly compounding of interest work?", ["act-16"]],
+    ["चक्रवृद्धि ब्याज की गणना", ["act-16"]],
+    ["Recovery of outstanding dues from buyer", ["act-17"]],
+    ["सुलह के लिए कौन आवेदन कर सकता है", ["act-18-1"]],
+    ["What follows an unsuccessful conciliation?", ["act-18-3"]],
+    ["Which council has territorial jurisdiction?", ["act-18-4"]],
+    ["परिषद का फैसला कितने दिन में", ["act-18-5"]],
+    ["RBI circular on bank credit flow 2007", ["rbi-2007"]],
+    ["working capital sublimits for borrowers", ["rbi-2017"]],
+    ["latest RBI bank rate", []],
+    ["section 99 interest", []],
+    ["आज का बैंक ब्याज", []],
+    ["Can I file income tax returns online?", []],
+    ["How do I renew a passport?", []],
+    ["पेंशन के लिए आधार कार्ड चाहिए", []],
+    ["GST refund processing time", []],
+    ["Can a buyer extend payment terms to sixty days in writing?", ["act-15"]],
+    ["पैसे कब तक चुकाने होते हैं", ["act-15"]],
+    ["Must a supplier seek arbitration immediately or try mediation first?", ["act-18-1","act-18-3"]],
+    ["How much compound interest if the bank rate changes twice?", ["act-16"]],
+    ["Is a delayed payment eligible for a GST input tax credit?", []],
+    ["What penalty applies under section 16 of the Income Tax Act?", []],
+    ["किस राज्य की परिषद में शिकायत करें", ["act-18-4"]]
+  ],
+  "anonymized_public":[
+    {
+      "provenance":"https://www.latestlaws.com/latest-caselaw/2021/december/2021-latest-caselaw-685-sc/",
+      "query":"Was the Jaipur Council payment order set aside after conciliation failed?",
+      "gold":["jaipur-2012","act-18-3"]
+    },
+    {
+      "provenance":"https://www.latestlaws.com/latest-caselaw/2022/october/2022-latest-caselaw-860-sc/",
+      "query":"A buyer challenged the Bhopal council award on jurisdiction. Which case?",
+      "gold":["bhopal-442"]
+    }
+  ],
+  "triage":[
+    ["reply","Parts arrived damaged and failed our inspection","quality_dispute"],
+    ["objection","इस बार सामान की गुणवत्ता खराब है","quality_dispute"],
+    ["challan","Ordered: 150 delivered: 141","short_supply"],
+    ["reply","पाँच डिब्बे कम मिले","short_supply"],
+    ["reply","Your unit price exceeds the agreed rate","rate_mismatch"],
+    ["objection","तय कीमत से ज्यादा लिया है","rate_mismatch"],
+    ["reply","We need more time and expect to pay next month","delay_tactic"],
+    ["reply","अगले हफ्ते पैसा देंगे","delay_tactic"],
+    ["objection","We object to territorial jurisdiction","procedural_objection"],
+    ["objection","परिषद का क्षेत्राधिकार नहीं है","procedural_objection"],
+    ["reply","No defects found","other"],
+    ["reply","Thank you for sharing the paperwork","other"],
+    ["objection","Our inspection found corrosion on every sheet","quality_dispute"],
+    ["reply","Bill says 18 but only 14 arrived","short_supply"],
+    ["objection","PO says 28 per piece, invoice shows 35","rate_mismatch"],
+    ["reply","Please allow another fortnight for remittance","delay_tactic"],
+    ["objection","दावा समय सीमा के बाहर है","procedural_objection"],
+    ["reply","We accept the price and quantity in full","other"]
+  ]
+}

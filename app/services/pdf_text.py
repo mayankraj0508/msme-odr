@@ -1,5 +1,6 @@
 """Resource-bounded PDF reader. OCR is opt-in and never needs a network service."""
 
+import base64
 import json
 import os
 import re
@@ -23,10 +24,12 @@ TOTAL = re.compile(
 )
 
 
-def _layout(page) -> str:
+def _layout(page, cells_on_page=None) -> str:
     """Group horizontal cells, then read parallel party blocks down their own columns."""
     rows = []
-    for x, y, _, _, value, *_ in sorted(page.get_text("words"), key=lambda w: w[1]):
+    if cells_on_page is None:
+        cells_on_page = page.get_text("words")
+    for x, y, _, _, value, *_ in sorted(cells_on_page, key=lambda w: w[1]):
         if not rows or y - rows[-1][0] > 4:
             rows.append((y, []))
         rows[-1][1].append((x, value))
@@ -84,7 +87,7 @@ def _layout(page) -> str:
     return "\n".join(output)
 
 
-def _ocr(page) -> str:
+def _ocr(page) -> tuple[str, list]:
     binary = shutil.which("tesseract")
     if not binary or os.getenv("ENABLE_OCR") != "1":
         raise InvoicePDFError(GUIDANCE)
@@ -96,7 +99,7 @@ def _ocr(page) -> str:
     )
     try:
         result = subprocess.run(
-            [binary, "stdin", "stdout", "-l", "eng", "--psm", "6"],
+            [binary, "stdin", "stdout", "-l", "eng", "--psm", "6", "tsv"],
             input=image.tobytes("png"),
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -106,7 +109,27 @@ def _ocr(page) -> str:
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise InvoicePDFError(GUIDANCE) from exc
-    return result.stdout.decode("utf-8", errors="replace").strip()
+    words = []
+    for row in result.stdout.decode("utf-8", errors="replace").splitlines()[1:]:
+        cols = row.split("\t", 11)
+        if len(cols) != 12 or cols[0] != "5" or not cols[-1].strip():
+            continue
+        x, y, w, h = map(int, cols[6:10])
+        words.append(
+            [
+                x / image.width,
+                y / image.height,
+                (x + w) / image.width,
+                (y + h) / image.height,
+                cols[-1],
+                max(0, float(cols[10]) / 100),
+            ]
+        )
+    # OCR line strings can splice the billed buyer into the supplier's name.
+    cells = [
+        (x * page.rect.width, y * page.rect.height, r, b, word) for x, y, r, b, word, _ in words
+    ]
+    return _layout(page, cells), words
 
 
 def read_pages() -> dict:
@@ -127,8 +150,21 @@ def read_pages() -> dict:
         if not 1 <= document.page_count <= 20:
             raise InvoicePDFError("Upload one invoice containing 1 to 20 pages.")
         pages = []
+        layout, images = [], []
+        vision = "--vision" in sys.argv
+        unreadable = False
         size = scans = 0
         for page in document:
+            if vision and page.number < 2:
+                scale = min(2, 1440 / max(page.rect.width, page.rect.height, 1))
+                pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
+                images.append(base64.b64encode(pix.tobytes("jpeg", jpg_quality=80)).decode("ascii"))
+                del pix
+            width, height = max(page.rect.width, 1), max(page.rect.height, 1)
+            words = [
+                [x / width, y / height, r / width, b / height, w, 1.0]
+                for x, y, r, b, w, *_ in page.get_text("words")[:3000]
+            ]
             text = page.get_text("text")
             if size + len(text) > 100_000:
                 raise InvoicePDFError("Too much text. Upload a single shorter invoice.")
@@ -148,16 +184,25 @@ def read_pages() -> dict:
                 scans += 1
                 if scans > 2:
                     raise InvoicePDFError(GUIDANCE)
-                text = _ocr(page)
-                if not text:
-                    raise InvoicePDFError(GUIDANCE)
+                try:
+                    text, words = _ocr(page)
+                    if not text:
+                        raise InvoicePDFError(GUIDANCE)
+                except InvoicePDFError:
+                    if not vision or page.number >= 2:
+                        raise
+                    unreadable = True
+            layout.append(words[:3000])
             size += len(text)
             if size > 100_000:
                 raise InvoicePDFError("Too much text. Upload a single shorter invoice.")
             pages.append(text)
-        if not any(p.strip() for p in pages):
+        if not any(p.strip() for p in pages) and not unreadable:
             raise InvoicePDFError(GUIDANCE)
         return {
+            "layout": layout,
+            "images": images,
+            "unreadable": unreadable,
             "text": "\n".join(pages),
             "method": "text" if not scans else "ocr" if scans == len(pages) else "mixed",
         }
