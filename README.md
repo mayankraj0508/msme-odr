@@ -19,8 +19,19 @@ On Windows PowerShell activate with `.\.venv\Scripts\Activate.ps1`. Open [the UI
 
 1. Open `/ui`, choose **Try a sample invoice** or upload a synthetic invoice. The demo button sends the same PDF through the real multipart route. The sample GSTINs intentionally illustrate why a pattern alone cannot establish validity.
 2. Check the named supplier and billed buyer against the PDF. Swap roles moves the GSTINs too. Edit the gross amount and dates, record adjustments, confirm both roles, and open the calculation audit. Check only documents you actually hold. The checklist is informal and does not establish eligibility.
-3. Select a proposal, recipient and output format. Use the EN/हिंदी toggle without losing form state. Legal rule summaries, the detailed calculation narrative, server diagnostics and the main draft remain English. The Hindi summary in each notice is informational. Preview, copy Markdown, download the draft or case JSON, or print. None of these actions files or delivers anything.
+3. Select a proposal, recipient and output format. Use the EN/हिंदी toggle without losing form state. The main draft, legal summaries and some server diagnostics remain in English. The Hindi summary in each notice is informational. Preview, copy Markdown, download the draft or case JSON, or print. None of these actions files or delivers anything.
 4. Errors preserve the last successful result and edits. Replacing an existing invoice requires confirmation. Changes invalidate dependent results. Refreshing or closing the tab clears the session. Downloaded files contain names, invoice details and amounts. Store them securely.
+
+### Reproduce the two deadline scenarios
+
+Download [synthetic invoice INV-2026-041](tests/fixtures/INV-2026-041.pdf) and use **Choose PDF**. The built-in sample button uses a different invoice, INV-2026-0412.
+
+1. Confirm Mithila Packaging Works as supplier and Kalinga Industrial Supply Pvt Ltd as buyer. Leave the optional checklist at 0/5. The missing acceptance date makes 1 May 2026, the invoice date, the proxy for this example.
+2. Clear **Written payment terms confirmed** to simulate a case without written terms. Compare offers. Section 15 gives a deadline of 16 May 2026. Select **Scheduled repayment** and draft a notice.
+3. Return to **Invoice & roles**. Check **Written payment terms confirmed** to match the PDF. Compare and draft again. The agreed date and the 45-day limit both fall on 15 June 2026. The amounts depend on the estimate date and bank rate.
+4. Read the ledger from the calculation audit. A monthly rest capitalises interest. An intermediate split tracks a payment or rate change. The final partial period has no extra compounding. The score measures symmetry of interest concessions only.
+
+The Markdown and text drafts focus on the selected offer. The JSON notice retains all offers and cited rules. The case summary includes the ledger and selected proposal. Printing from any view uses the formatted English draft with its Hindi summary. Legacy decimal money fields in JSON and the plain principal line in the Markdown ledger are retained for reconciliation.
 
 ## API and input contract
 
@@ -143,7 +154,7 @@ ruff check app scripts tests
 node --check frontend/app.js
 ```
 
-Expect 166 passing tests with English Tesseract installed (the optional OCR integration test skips when the executable is absent), two PASS lines, no Ruff findings and no Node output. With a server running, check real Chromium at desktop and mobile widths.
+Expect 173 passing tests with English Tesseract installed (the optional OCR integration test skips when the executable is absent), two PASS lines, no Ruff findings and no Node output. With a server running, check real Chromium at desktop and mobile widths.
 
 ```sh
 python -m pip install playwright
@@ -151,14 +162,14 @@ python -m playwright install chromium
 python scripts/check_ui.py http://127.0.0.1:8000
 ```
 
-Alternatively set `CHROMIUM_PATH` to an installed Chromium executable. Expect PASS lines at 1280px and 390px covering failed upload, 422 and 500 retries at all steps, field corrections, comparison, keyboard selection, Markdown and JSON, clipboard copy, exports, print mode and one page navigation. Use localhost or HTTPS for clipboard access.
+Alternatively set `CHROMIUM_PATH` to an installed Chromium executable. Expect PASS lines at 1280px and 390px and one per written-terms scenario. The checks cover failed upload, 422 and 500 retries at all steps, field corrections, comparison, keyboard selection, Markdown and JSON, clipboard copy, exports, print mode and one page navigation. Use localhost or HTTPS for clipboard access.
 
 ## Render checklist
 
 1. Connect `mayankraj0508/msme-odr` branch `main` at the repository root. Apply `render.yaml` or confirm the existing service has equivalent settings. Verify the deployed commit in the Render dashboard. An existing manual service may ignore Blueprint changes.
 2. Build with `pip install -r requirements.txt` on Python 3.12.14. Start with `uvicorn app.main:app --host 0.0.0.0 --port $PORT`. The Procfile uses the same command. Set the health path to `/health`.
 3. Keep `ENABLE_OCR=0` unless the installation and resource budget are verified. Set `RBI_BANK_RATE_PERCENT` to a verified value before relying on estimates. Leave `ALLOWED_ORIGINS` empty for same-origin use or supply comma-separated exact browser origins. Render’s RENDER_EXTERNAL_URL is always included when set. The Blueprint lists `https://msme-odr.onrender.com`. Avoid wildcard access. Local overrides can go in an untracked `.env` file.
-4. After a successful build and deploy, run the checks below. Expect HTTP 200 throughout, JS and CSS media types, version 0.6.0 and both browser PASS lines. Allow for a cold start.
+4. After a successful build and deploy, run the checks below. Expect HTTP 200 throughout, JS and CSS media types, version 0.6.1 and all four browser PASS lines. Allow for a cold start.
 
 ```sh
 base=https://msme-odr.onrender.com
