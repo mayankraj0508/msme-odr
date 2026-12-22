@@ -404,7 +404,7 @@ aside {
   gap: 2px;
 }
 #upload.loaded #drop svg,
-#upload.loaded .demo,
+#upload.loaded:not(.failed) .demo,
 #upload.loaded #drop p,
 #upload.loaded > .bar {
   display: none;
@@ -1172,10 +1172,17 @@ pre {
   nav,
   .hero,
   #invoice-facts,
-  #step1,
-  #step2,
-  #audit,
-  .bar,
+  #upload.loaded,
+  #step-hint,
+  #export-status,
+  #retry-markdown,
+  .export-help,
+  body[data-step="3"] #audit,
+  #step1 button,
+  #step2 .tools,
+  .action-hint,
+  .select-label,
+  #step3 .bar,
   footer,
   #status,
   #error {
@@ -1189,6 +1196,37 @@ pre {
     border: 0;
     margin: 0;
     padding: 0;
+  }
+  #step1,
+  #options {
+    display: block;
+  }
+  #review-form details:last-of-type,
+  #upload .demo {
+    display: none;
+  }
+  #step1 .step-card,
+  #options .option-card {
+    box-shadow: none;
+    width: 100%;
+    margin-bottom: 8pt;
+  }
+  #options .option-card {
+    break-inside: avoid;
+    padding: 8pt;
+    gap: 4pt;
+  }
+  #math .scroll {
+    max-height: none;
+    overflow: visible;
+  }
+  #math table {
+    white-space: normal;
+    font-size: 8pt;
+  }
+  #math td,
+  #math th {
+    padding: 3pt;
   }
   #copy-feedback {
     display: none;
@@ -1282,6 +1320,18 @@ pre {
   color: #425a52;
   font-size: 0.9rem;
   margin-top: 8px;
+}
+#step-hint,
+.export-help,
+#export-status {
+  font-size: 0.87rem;
+  margin-top: 8px;
+}
+#export-status:empty {
+  display: none;
+}
+#upload.loaded .demo > :not(#manual) {
+  display: none;
 }
 .action-hint .link {
   padding: 2px;

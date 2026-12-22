@@ -27,10 +27,11 @@
       <nav aria-label="Steps">
         <button aria-current="step">
           <b>1</b><span data-hi="चालान और पक्ष">Invoice &amp; roles</span></button
-        ><i></i> <button disabled><b>2</b><span data-hi="समझौते के विकल्प">Settlement matrix</span></button
+        ><i></i> <button disabled aria-describedby="step-hint"><b>2</b><span data-hi="समझौते के विकल्प">Settlement matrix</span></button
         ><i></i>
-        <button disabled><b>3</b><span data-hi="सुलह नोटिस">Conciliation notice</span></button>
+        <button disabled aria-describedby="step-hint"><b>3</b><span data-hi="सुलह नोटिस">Conciliation notice</span></button>
       </nav>
+      <p id="step-hint" role="status"></p>
       <div class="hero">
         <div>
           <div class="eyebrow" data-hi="एमएसएमईडी अधिनियम, 2006  ·  धाराएँ 15, 16 और 18">
@@ -129,6 +130,7 @@
                 <button class="link" type="button" id="sample" disabled>
                   <span data-hi="नमूना आज़माएँ">Try a sample invoice</span> →
                 </button>
+                <button id="manual" type="button" data-hi="विवरण खुद भरें">Enter manually</button>
               </div>
             </form>
             <form id="review-form" class="step-card" method="post" hidden>
@@ -187,7 +189,7 @@
                   ><input id="review-invoice_number" maxlength="200"
                 /></label>
                 <label
-                  ><span data-hi="कुल राशि (₹)">Gross invoice amount (₹)</span
+                  ><span id="amount-label">Gross invoice amount (₹)</span
                   ><input id="review-amount" type="number" min=".01" step=".01" required
                 /></label>
                 <label
@@ -317,6 +319,7 @@
         </div>
         <section id="step2" hidden>
           <div class="bar"><span class="roles"></span><span class="tag" id="risk"></span></div>
+          <p id="interest-only" class="sample-note" hidden></p>
           <div id="options"></div>
           <details open>
             <summary data-hi="ब्याज विभाजन स्कोर">Interest split score</summary>
@@ -344,7 +347,7 @@
                 <select id="notice-format">
                   <option value="markdown">Markdown</option>
                   <option value="text">Text</option>
-                  <option value="json">JSON</option>
+                  <option value="json" data-hi="नोटिस JSON">Notice JSON</option>
                 </select></label
               >
               <button class="primary" id="notice-btn" aria-describedby="draft-hint" disabled>
@@ -390,11 +393,17 @@
                   <span data-hi="मार्कडाउन कॉपी करें">Copy Markdown</span>
                 </button>
                 <button id="download" data-hi="↓ मसौदा .md">↓ Draft .md</button>
+                <button id="notice-download" hidden></button>
                 <button id="json" data-hi="↓ केस JSON">↓ Case JSON</button>
                 <button id="print" data-hi="मसौदा प्रिंट करें">Print draft</button>
               </div>
             </div>
             <p id="copy-feedback" role="status" hidden></p>
+            <p id="export-status" role="status"></p>
+            <button id="retry-markdown" hidden data-hi="मार्कडाउन फिर लोड करें">Retry Markdown</button>
+            <p class="export-help" data-hi="केस JSON में चालान, गणना और सभी विकल्प हैं। नोटिस JSON में प्राप्तकर्ता के लिए तैयार मसौदा है।">
+              Case JSON includes reviewed inputs, calculations and all offers. Notice JSON contains the draft for the chosen recipient.
+            </p>
             <p id="notice-meta"></p>
             <article id="notice-body" lang="en"></article>
           </div>

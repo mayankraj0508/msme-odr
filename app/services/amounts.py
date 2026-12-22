@@ -15,6 +15,12 @@ _LABELS = (
         "total payable",
         "amount payable",
         "total amount payable",
+        "balance payable",
+        "net due",
+        "net amount due",
+        "outstanding balance",
+        "total due",
+        "amount outstanding",
     ),
     (
         "grand total",
@@ -29,6 +35,24 @@ _LABELS = (
     ("amount",),
 )
 _PRIORITY = {label: i for i, group in enumerate(_LABELS) for label in group}
+NET_LABELS = {
+    "outstanding amount",
+    "balance due",
+    "amount due",
+    "net amount",
+    *_LABELS[1],
+}
+_SETTLED = re.compile(
+    r"(?im)^(?:(?:payment |invoice )?status\s*[:=-]\s*)?"
+    r"(?:paid in full|fully (?:paid|settled)|paid|settled)[. ]*$"
+)
+_PAID_ROW = re.compile(
+    r"(?im)^(?:amount paid|total paid|payment received|advance paid)\s*[:=-]?\s*(.+)$"
+)
+_NO_BALANCE = (
+    "No positive INR invoice amount remains. The payable amount is zero or settled. "
+    "Check the payment record before claiming."
+)
 _START_WORDS = {label.split()[0] for label in _PRIORITY}
 _LABEL = re.compile(
     r"^(?P<label>" + "|".join(sorted(_PRIORITY, key=len, reverse=True)) + r")\b",
@@ -76,6 +100,15 @@ def _labelled(lines: list[str], index: int) -> tuple[str, Decimal, int] | None:
         rest = re.sub(r"(?i)^\((?:in )?(?:inr|rs\.?|₹)\) *", "", rest)
         # A colon followed by a negative value isn't a positive charge.
         rest = re.sub(r"^(?::-(?= )|[:=]|- ) *", "", rest)
+        if label in NET_LABELS:
+            if re.search(r"(?i)\((?:paid(?: in full)?|fully paid|settled)\)$", rest):
+                raise ValueError(_NO_BALANCE)
+            if re.fullmatch(rf"(?i)(?:{_CURRENCY} *)?(?:nil|zero|paid|settled)(?: only)?", rest):
+                raise ValueError(_NO_BALANCE)
+            if re.fullmatch(rf"(?i)(?:{_CURRENCY} *)?-\s*(?:{_CURRENCY} *)?[\d,.]+", rest):
+                raise ValueError(
+                    "Negative payable amount. Verify the credit or balance before claiming."
+                )
         # Some exports put a quantity and a currency-labelled total on one row.
         rest = re.sub(r"(?i)^\d+(?:\.\d+)? (?:pcs|nos|units|kg)\.? +", "", rest)
         if tail + 1 < len(lines) and re.match(r"^[,.][0-9]", lines[tail + 1]):
@@ -96,6 +129,8 @@ _ADJUSTMENT = re.compile(
 
 def extract_amount(text: str) -> tuple[float, str, list[str]]:
     """Return rupees, source label and any review warnings."""
+    if _SETTLED.search(text):
+        raise ValueError(_NO_BALANCE)
     lines = text.splitlines()
     candidates = []
     consumed = -1
@@ -143,18 +178,23 @@ def extract_amount(text: str) -> tuple[float, str, list[str]]:
             priority = len(_LABELS)
         if amount > 0:
             candidates.append((priority, -index, label, amount))
-        elif label in {"balance due", "amount due", "outstanding amount"}:
-            raise ValueError("The payable amount is zero. Check that the invoice is unpaid.")
+        elif label in NET_LABELS or label == "principal amount" or label in _LABELS[2]:
+            raise ValueError(_NO_BALANCE)
     if not candidates:
         raise ValueError(
             "No positive INR invoice amount found. Use a labelled total such as "
             "'Grand Total: INR 2,50,000.00' in a text PDF. Check commas and decimal places. For scans run OCR and upload a searchable PDF."
         )
     priority, _, label, amount = min(candidates)
+    if label not in NET_LABELS and any(
+        (_money(row, require_currency=False) or 0) >= amount for row in _PAID_ROW.findall(text)
+    ):
+        raise ValueError(_NO_BALANCE)
     notes = []
-    if label in {"amount due", "outstanding amount", "balance due"}:
+    if label in NET_LABELS:
         notes.append(
-            "A balance was extracted. Replace it with the original invoice total before entering dated adjustments."
+            "A net balance was extracted. Using it throughout may understate earlier interest. "
+            "Check the gross invoice amount and dated adjustments."
         )
     if priority >= len(_LABELS) - 1:
         notes.append("Only a generic amount was found. Confirm the principal before continuing.")

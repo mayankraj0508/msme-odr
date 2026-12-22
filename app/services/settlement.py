@@ -52,13 +52,17 @@ def _schedule(total: int, count: int) -> str:
 def analyze_settlement(request: DisputeAnalyzeRequest) -> DisputeAnalysisResponse:
     breakdown = request.interest_breakdown
     principal = _paise(breakdown.principal)
-    if principal <= 0:
-        raise ValueError(
-            "No undisputed principal remains. Review any interest-only claim separately."
-        )
     accrued = _paise(breakdown.accrued_interest)
+    if not principal and breakdown.remaining_balance:
+        raise ValueError(
+            "The entire remaining balance is disputed. Reconcile the disputed amount "
+            "before comparing proposals or making an interest-only claim."
+        )
+    if not principal and not accrued:
+        raise ValueError(
+            "The invoice is settled. No unpaid principal or interest remains to claim."
+        )
     days = breakdown.days_overdue
-    count = request.installments
 
     def offer(
         identifier: str,
@@ -94,6 +98,7 @@ def analyze_settlement(request: DisputeAnalyzeRequest) -> DisputeAnalysisRespons
 
     half = _round_ratio(accrued, 2)
     deferred = _round_ratio(accrued * 2, 3)
+    count = min(request.installments, principal + deferred)
     options = [
         offer(
             "fast-track-waiver",
@@ -126,20 +131,44 @@ def analyze_settlement(request: DisputeAnalyzeRequest) -> DisputeAnalysisRespons
             "Retain all interest. If a dispute exists, consider a Section 18 reference to the MSEFC.",
         ),
     ]
+    if not principal:
+        for option in options:
+            option.title += " · Interest only"
+            option.rationale = (
+                "Principal cleared. Verify that interest remains unpaid. " + option.rationale
+            )
     if not days:
         options[-1].title = "Full principal preview"
         options[-1].schedule = "Payment is still within the permitted period."
         options[-1].rationale = "There is no overdue interest or current delayed-payment claim."
         options[-1].estimated_timeline_days = 0
+    if breakdown.preview_only:
+        # Retain the three API option IDs for preview clients without offering terms.
+        for option in options:
+            option.title = "Date review only"
+            option.strategy = "preview_only"
+            option.principal_payable = option.total_payable = 0
+            option.installments_paise = []
+            option.estimated_timeline_days = 0
+            option.rationale = option.schedule = "Future date. Verify invoice and acceptance dates."
     # One statutory maximum credit window is a transparent age benchmark only.
     risk = "low" if days == 0 else "medium" if days <= 45 else "high"
     warning = " No delay yet. Do not present this as an overdue claim." if not days else ""
+    if not principal:
+        warning += (
+            " Interest-only estimate. Principal cleared. Verify that interest remains unpaid."
+        )
+    if principal + deferred < 24:
+        warning += f" At most {principal + deferred} payments of at least one paisa are possible."
     return DisputeAnalysisResponse(
+        invoice_number=request.extracted_data.invoice_number,
         seller=request.extracted_data.seller,
         buyer=request.extracted_data.buyer,
         fairness_score=max(option.fairness_score for option in options),
         risk_level=risk,
-        summary=(
+        summary="Future date. Review dates before comparing offers."
+        if breakdown.preview_only
+        else (
             f"{days} days overdue. Delay band is {risk} (low at zero, medium at 1–45 days, high thereafter)."
             f"{warning} The score measures how evenly the estimated interest is split. "
             "Each offer keeps the remaining undisputed principal. Score = 100 × (1 − absolute difference between "

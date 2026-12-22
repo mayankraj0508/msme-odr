@@ -4,13 +4,23 @@ from datetime import date
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StrictFloat,
+    StrictInt,
+    field_validator,
+)
 
+from app.services.amounts import NET_LABELS
 from app.services.identifiers import gstin_status, udyam_status
 
 
 class Model(BaseModel):
-    model_config = ConfigDict(allow_inf_nan=False)
+    model_config = ConfigDict(allow_inf_nan=False, extra="forbid")
 
 
 # Keep date arithmetic and the JSON number round trip within supported bounds.
@@ -25,6 +35,12 @@ Name = Annotated[
 ]
 
 
+def _number(value: object) -> object:
+    if value is True or value is False:
+        raise ValueError("Enter a number instead of a boolean.")
+    return value
+
+
 def _paise(value: float) -> float:
     if Decimal(str(value)).as_tuple().exponent < -2:
         raise ValueError("Amount must be in whole paise.")
@@ -37,8 +53,8 @@ def _rate(value: float) -> float:
     return value
 
 
-Rate = Annotated[float, Field(gt=0, le=100), AfterValidator(_rate)]
-Money = Annotated[float, Field(ge=0, lt=10**13), AfterValidator(_paise)]
+Rate = Annotated[float, Field(gt=0, le=100), BeforeValidator(_number), AfterValidator(_rate)]
+Money = Annotated[float, Field(ge=0, lt=10**13), BeforeValidator(_number), AfterValidator(_paise)]
 Hint = Annotated[str, Field(max_length=40, pattern=r"^[A-Z0-9-]+$")]
 
 
@@ -67,7 +83,7 @@ class InvoiceData(Model):
         default_factory=list, max_length=20
     )
     udyam_number: Hint | None = None
-    extraction_method: Literal["text", "ocr", "mixed"] = "text"
+    extraction_method: Literal["text", "ocr", "mixed", "manual"] = "text"
     extracted_roles: Parties | None = None
     confirmed_roles: Parties | None = None
     payments: list[Payment] = Field(default_factory=list, max_length=48)
@@ -95,6 +111,10 @@ class InvoiceData(Model):
         return Parties(seller=self.seller, buyer=self.buyer)
 
     @property
+    def amount_basis(self) -> Literal["balance", "gross"]:
+        return "balance" if self.amount_source.strip().lower() in NET_LABELS else "gross"
+
+    @property
     def checks(self) -> dict[str, str]:
         return {
             "seller_gstin": gstin_status(self.seller_gstin),
@@ -108,24 +128,27 @@ class InterestRow(Model):
     end: date
     month_days: int
     days: int
-    principal: float
-    rested_interest: float
-    bank_rate_percent: float
+    principal: StrictFloat
+    rested_interest: StrictFloat
+    bank_rate_percent: StrictFloat
     source: str
-    interest: float
+    interest: StrictFloat
     monthly_rest: bool
 
 
 class InterestBreakdown(Model):
-    invoice_amount: float
-    principal: float = Field(ge=0)
-    remaining_balance: float
-    payments_total: float
-    credits_total: float
-    disputed_amount: float
+    invoice_number: Name | None = None
+    preview_only: bool = False
+    amount_basis: Literal["gross", "balance"] = "gross"
+    invoice_amount: StrictFloat
+    principal: StrictFloat = Field(ge=0)
+    remaining_balance: StrictFloat
+    payments_total: StrictFloat
+    credits_total: StrictFloat
+    disputed_amount: StrictFloat
     payments: list[Payment]
-    configured_bank_rate_percent: float
-    bank_rate_override: float | None
+    configured_bank_rate_percent: StrictFloat
+    bank_rate_override: StrictFloat | None
     rate_periods: list[RateChange]
     rate_warning: str
     ledger: list[InterestRow]
@@ -138,20 +161,21 @@ class InterestBreakdown(Model):
     full_months: int = Field(ge=0)
     remaining_days: int = Field(ge=0)
     period_days: int | None
-    annual_interest_rate_percent: float = Field(gt=0)
-    accrued_interest: float = Field(ge=0)
-    total_payable: float = Field(ge=0)
+    annual_interest_rate_percent: StrictFloat = Field(gt=0)
+    accrued_interest: StrictFloat = Field(ge=0)
+    total_payable: StrictFloat = Field(ge=0)
     rule_applied: str
 
 
 class RuleSnippet(Model):
     title: str
     content: str
-    score: float = Field(description="TF-IDF cosine similarity against the dispute query.")
+    score: StrictFloat = Field(description="TF-IDF cosine similarity against the dispute query.")
 
 
 class CaseUploadResponse(Model):
     filename: str
+    amount_basis: Literal["balance", "gross"] = "gross"
     identifier_checks: dict[str, str]
     registry_verified: Literal[False] = False
     extracted_data: InvoiceData
@@ -174,11 +198,11 @@ class SettlementOption(Model):
     id: str
     title: str
     strategy: str
-    principal_payable: float
-    interest_payable: float
-    interest_forgone: float = Field(ge=0)
-    total_payable: float
-    installments_paise: list[int] = Field(default_factory=list, max_length=24)
+    principal_payable: StrictFloat
+    interest_payable: StrictFloat
+    interest_forgone: StrictFloat = Field(ge=0)
+    total_payable: StrictFloat
+    installments_paise: list[StrictInt] = Field(default_factory=list, max_length=24)
     installment_count: int = Field(ge=1, le=24)
     estimated_timeline_days: int
     schedule: str
@@ -187,6 +211,7 @@ class SettlementOption(Model):
 
 
 class DisputeAnalysisResponse(Model):
+    invoice_number: Name | None = None
     # Keep the reviewed names with the analysis so a stale draft cannot reverse them.
     seller: Name | None = None
     buyer: Name | None = None

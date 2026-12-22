@@ -128,6 +128,17 @@ function healthLabel() {
   $("health").textContent =
     online === null ? t("Checking", "जाँच") : online ? t("Online", "ऑनलाइन") : t("Retrying", "पुनः जाँच");
 }
+function stepHint() {
+  const compare = t(
+    "Step 2 opens after you enter an invoice, confirm both parties and compare options.",
+    "चालान भरें, दोनों पक्षों की पुष्टि करें और विकल्प देखें। इसके बाद चरण 2 खुलेगा।",
+  );
+  const draft = t(
+    "Step 3 opens after you select an option and draft a notice.",
+    "एक विकल्प चुनकर नोटिस का मसौदा बनाएँ। इसके बाद चरण 3 खुलेगा।",
+  );
+  show("step-hint", !state.analysis ? compare + " " + draft : !state.notice ? draft : "");
+}
 async function health() {
   try {
     online = (await api("/health", null, 15000)).status === "ok";
@@ -139,6 +150,7 @@ async function health() {
 }
 function step(n, jump = true) {
   state.step = n;
+  stepHint();
   document.body.dataset.step = n;
   nav.forEach((button, i) => {
     $("step" + (i + 1)).hidden = i + 1 !== n;
@@ -158,8 +170,8 @@ function step(n, jump = true) {
       "बकाया चालान पर ब्याज का अनुमान लगाएँ, विकल्पों की तुलना करें और सुलह नोटिस का मसौदा बनाएँ।",
     ),
     t(
-      "Choose one proposal. All three retain the undisputed principal.",
-      "तीनों विकल्पों में अविवादित मूलधन पूरा शामिल है। एक प्रस्ताव चुनें।",
+      "Choose a proposal to discuss. Fixed rules calculate each offer.",
+      "बातचीत के लिए एक प्रस्ताव चुनें। हर विकल्प की राशि तय नियमों से निकाली गई है।",
     ),
     t(
       "English discussion draft with a Hindi summary. No legal advice, filing or Council award.",
@@ -221,7 +233,12 @@ function summary() {
   strip.replaceChildren();
   const chosen = state.analysis?.settlement_options.find((o) => o.id === state.selected);
   for (const [label, value, extra, empty] of [
-    [t("Gross principal", "कुल मूलधन"), money(b.invoice_amount)],
+    [
+      b.amount_basis === "balance"
+        ? t("Reported balance", "दर्ज बकाया")
+        : t("Gross principal", "कुल मूलधन"),
+      money(b.invoice_amount),
+    ],
     [
       t("Balance", "शेष"),
       money(b.remaining_balance),
@@ -279,14 +296,21 @@ function deadlineBasis() {
 }
 function rateBasis() {
   const initial = field("bank_rate_percent").value;
-  let source = initial
-    ? t(`Your initial bank rate is ${initial}%.`, `आपकी शुरुआती बैंक दर ${initial}% है।`)
-    : state.configuredRate
+  const first = state.breakdown?.ledger[0];
+  let source =
+    first?.source === "dated override"
       ? t(
-          `The configured bank rate of ${state.configuredRate}% is illustrative.`,
-          `पहले से तय ${state.configuredRate}% बैंक दर केवल उदाहरण है।`,
+          `The first accrual on ${first.start} uses the dated bank rate of ${first.bank_rate_percent}%.`,
+          `${first.start} से ब्याज की गणना ${first.bank_rate_percent}% बैंक दर पर शुरू हुई।`,
         )
-      : t("The initial bank rate is illustrative.", "शुरुआती बैंक दर केवल उदाहरण है।");
+      : initial
+        ? t(`Your initial bank rate is ${initial}%.`, `आपकी शुरुआती बैंक दर ${initial}% है।`)
+        : state.configuredRate
+          ? t(
+              `The configured bank rate of ${state.configuredRate}% is illustrative.`,
+              `पहले से तय ${state.configuredRate}% बैंक दर केवल उदाहरण है।`,
+            )
+          : t("The initial bank rate is illustrative.", "शुरुआती बैंक दर केवल उदाहरण है।");
   if ($("rate_periods").childElementCount)
     source += t(
       " Dated changes take priority from their effective dates.",
@@ -301,6 +325,10 @@ function rateBasis() {
   );
 }
 function assumptions() {
+  const balance = !state.manualAmount && state.balanceSource;
+  $("amount-label").textContent = balance
+    ? t("Reported balance (₹) · Enter gross to adjust", "दर्ज बकाया (₹) · कटौती के लिए पूरी राशि भरें")
+    : t("Gross invoice amount (₹)", "चालान की कुल राशि (₹)");
   const box = $("assumptions");
   box.replaceChildren(node("p", deadlineBasis()), node("p", rateBasis()));
   if (field("disputed_amount").valueAsNumber > 0)
@@ -386,7 +414,7 @@ function audit() {
     node("h3", t("Section 16 · Interest through ", "धारा 16 · ब्याज की गणना — ") + b.as_of),
     node(
       "p",
-      t("Gross ", "कुल ") +
+      (b.amount_basis === "balance" ? t("Reported balance ", "दर्ज बकाया ") : t("Gross ", "कुल ")) +
         money(b.invoice_amount) +
         t(" − payments ", " − भुगतान ") +
         money(b.payments_total) +
@@ -422,6 +450,15 @@ function audit() {
       node("p", r.effective_from + " · " + t("Bank rate ", "बैंक दर ") + r.bank_rate_percent + "%"),
     );
   if (b.ledger.length) math.append(ledger(b.ledger));
+  else if (b.preview_only || !b.principal)
+    math.append(
+      node(
+        "p",
+        b.preview_only
+          ? t("Check the future invoice or acceptance date.", "चालान या स्वीकृति की भविष्य की तिथि जाँचें।")
+          : t("No overdue days with unpaid, undisputed principal.", "अविवादित मूलधन पर कोई विलंब नहीं है।"),
+      ),
+    );
   else
     math.append(
       node(
@@ -447,6 +484,13 @@ function audit() {
       t(
         "An eligible dispute may be referred to the MSEFC for conciliation. If conciliation fails, arbitration may follow. This draft does not file a reference or constitute an award.",
         "पात्र विवाद को सुलह के लिए सूक्ष्म और लघु उद्यम सुविधा परिषद के पास भेजा जा सकता है। सुलह विफल होने पर पंचाट की कार्यवाही हो सकती है। इस मसौदे से कोई आवेदन दायर नहीं होता और यह परिषद का निर्णय नहीं है।",
+      ),
+    ),
+    node(
+      "p",
+      t(
+        "Fixed rules calculate interest and offers. TF-IDF ranks three local legal summaries by word overlap. No LLM interprets your case or gives legal advice.",
+        "ब्याज और प्रस्ताव की राशि तय नियमों से निकलती है। TF-IDF शब्दों के मिलान से कानून के तीन सारांशों का क्रम तय करता है। कोई भाषा मॉडल आपके मामले पर कानूनी राय नहीं देता।",
       ),
     ),
   );
@@ -501,6 +545,25 @@ function roleGate() {
   } else if (!field("invoice_date").value && !field("acceptance_date").value) {
     reason = t("Enter an acceptance date or invoice date.", "स्वीकृति की तिथि या चालान की तिथि भरें।");
     target = field("acceptance_date");
+  } else if (state.breakdown?.preview_only) {
+    reason = t(
+      "Correct the future invoice or acceptance date.",
+      "चालान या स्वीकृति की भविष्य की तिथि ठीक करें।",
+    );
+    target = field(
+      field("invoice_date").value > state.breakdown.as_of ? "invoice_date" : "acceptance_date",
+    );
+  } else if (
+    state.breakdown?.principal === 0 &&
+    (state.breakdown.remaining_balance || !state.breakdown.accrued_interest)
+  ) {
+    reason = state.breakdown.remaining_balance
+      ? t(
+          "The whole balance is disputed. Review the disputed amount.",
+          "पूरा बकाया विवादित है। विवादित राशि जाँचें।",
+        )
+      : t("This invoice is settled. No unpaid amount remains.", "इस चालान का पूरा भुगतान हो चुका है।");
+    target = field("disputed_amount");
   }
   $("analyze-btn").disabled = !!reason;
   const hint = $("compare-hint");
@@ -521,10 +584,12 @@ function discardNotice() {
   state.markdown = "";
   nav[2].disabled = true;
   $("notice-body").replaceChildren();
+  stepHint();
 }
 function dirty(e) {
   if (["review-seller", "review-buyer", "swap"].includes(e?.target?.id)) $("confirm").checked = false;
-  if (e?.target === field("amount")) state.manualAmount = true;
+  if (e?.target === field("amount"))
+    state.manualAmount = field("amount").valueAsNumber !== state.invoice.amount;
   // Confirmation and private notes do not change the estimated amount.
   if (e?.target?.tagName === "TEXTAREA") return;
   if (e?.target !== $("confirm") && e?.target !== $("installments")) state.breakdown = null;
@@ -617,24 +682,35 @@ function fileLabel() {
 }
 function extractedSource() {
   $("source").textContent =
-    `${originalFile} · ${state.invoice.extraction_method.toUpperCase()} · ${state.invoice.amount_source}`;
+    state.invoice.extraction_method === "manual"
+      ? t("Entered manually · Check against the invoice.", "विवरण खुद भरा गया है। चालान से मिलान करें।")
+      : `${originalFile} · ${state.invoice.extraction_method.toUpperCase()} · ${state.invoice.amount_source}`;
 }
 async function read(file, sample = false) {
+  $("upload").classList.add("failed");
   if (!file || !file.name.toLowerCase().endsWith(".pdf") || file.size > 5242880 || !file.size)
     throw new Error(t("Choose a non-empty PDF up to 5 MiB.", "5 MiB तक की PDF चुनें।"));
   const form = new FormData();
   form.append("file", file);
   const result = await api("/upload-case", form);
+  startCase(result, file.name, sample);
+}
+function startCase(result, filename, sample = false) {
   if (
     state.invoice &&
     !window.confirm(
-      t("Replace your reviewed case with this new extraction?", "क्या मौजूदा विवरण नए चालान से बदलें?"),
+      t(
+        "Replace your reviewed case? Your current entries will be cleared.",
+        "मौजूदा केस बदलें? अभी भरा हुआ विवरण हट जाएगा।",
+      ),
     )
   )
     return;
   if (state.invoice) all("aside input").forEach((el) => (el.checked = false));
-  if (sample) $("invoice-file").value = "";
-  originalFile = file.name;
+  if (sample || !filename) $("invoice-file").value = "";
+  originalFile = filename;
+  show("error");
+  $("upload").classList.remove("failed");
   $("sample-note").hidden = !sample;
   $("upload").classList.add("loaded");
   $("review-form").reset();
@@ -647,6 +723,7 @@ async function read(file, sample = false) {
   state.invoice = result.extracted_data;
   state.invoice.raw_text_preview = "";
   state.manualAmount = false;
+  state.balanceSource = result.amount_basis === "balance";
   state.checks = result.identifier_checks;
   for (const key of keys) field(key).value = state.invoice[key] ?? "";
   field("agreement").checked = state.invoice.has_written_agreement;
@@ -655,6 +732,7 @@ async function read(file, sample = false) {
   state.breakdown = result.interest_breakdown;
   state.configuredRate = state.breakdown?.configured_bank_rate_percent;
   assumptions();
+  roleGate();
   fileLabel();
   extractedSource();
   summary();
@@ -662,6 +740,23 @@ async function read(file, sample = false) {
   $("audit").open = false;
   $("step1").scrollIntoView({ block: "start" });
 }
+$("manual").onclick = () => {
+  startCase(
+    {
+      extracted_data: {
+        extraction_method: "manual",
+        amount_source: "entered amount",
+        extraction_notes: [],
+        disputed_amount: 0,
+        has_written_agreement: false,
+      },
+      identifier_checks: Object.fromEntries(hints.map((key) => [key, "missing"])),
+      interest_breakdown: null,
+    },
+    null,
+  );
+  if (state.invoice?.extraction_method === "manual") field("seller").focus();
+};
 $("choose").onclick = () => $("invoice-file").click();
 $("invoice-file").onchange = fileLabel;
 $("drop").ondragover = (e) => {
@@ -699,9 +794,12 @@ async function review() {
   }
   state.invoice = invoice;
   state.breakdown = b;
+  state.balanceSource = b.amount_basis === "balance";
+  state.manualAmount = false;
   state.configuredRate = b.configured_bank_rate_percent;
   assumptions();
   state.checks = b.identifier_checks;
+  roleGate();
   badges();
   summary();
   audit();
@@ -723,6 +821,10 @@ $("review-form").onsubmit = (e) => {
   if ($("analyze-btn").disabled) return;
   run(async () => {
     await review();
+    if ($("analyze-btn").disabled) {
+      $("compare-hint").scrollIntoView({ block: "center" });
+      return;
+    }
     if (!state.breakdown.roles_confirmed)
       throw new Error(t("Confirm both parties.", "दोनों पक्षों की पुष्टि करें।"));
     const analysis = await api("/analyze-dispute", {
@@ -760,6 +862,15 @@ function offerTiming(o) {
 function matrix() {
   const a = state.analysis;
   if (!a) return;
+  show(
+    "interest-only",
+    !state.breakdown.principal
+      ? t(
+          "Interest only. Principal cleared. Confirm the interest is still unpaid.",
+          "मूलधन चुका दिया गया है। पुष्टि करें कि ब्याज का भुगतान अभी बाकी है।",
+        )
+      : "",
+  );
   const risk = a.risk_level;
   $("risk").className = "tag " + { low: "good", medium: "warn", high: "danger" }[risk];
   $("risk").textContent = {
@@ -853,23 +964,57 @@ function selection() {
   summary();
 }
 for (const key of ["recipient-role", "notice-format"]) $(key).onchange = discardNotice;
+function noticeRequest(format) {
+  return {
+    ...currentCase(),
+    analysis: state.analysis,
+    selected_option_id: state.selected,
+    recipient_role: $("recipient-role").value,
+    format,
+  };
+}
+async function fetchMarkdown() {
+  const original = state.notice;
+  state.exportFailed = false;
+  exportControls();
+  try {
+    const result = await api("/generate-notice", noticeRequest("markdown"));
+    if (original !== state.notice) return;
+    if (result.case_id !== original.case_id || !result.body) throw new Error("Draft mismatch");
+    state.markdown = result.body;
+  } catch {
+    if (original !== state.notice) return;
+    state.exportFailed = true;
+  }
+  exportControls();
+}
+$("retry-markdown").onclick = fetchMarkdown;
+function exportControls() {
+  for (const id of ["raw", "preview", "copy", "download"]) $(id).disabled = !state.markdown;
+  $("retry-markdown").hidden = !state.exportFailed;
+  show(
+    "export-status",
+    state.markdown
+      ? ""
+      : state.exportFailed
+        ? t(
+            "Markdown preview unavailable. You can still download the original notice and case.",
+            "मार्कडाउन नहीं खुला। आप मूल नोटिस और केस अब भी डाउनलोड कर सकते हैं।",
+          )
+        : t("Preparing Markdown preview…", "मार्कडाउन तैयार हो रहा है…"),
+  );
+}
 $("notice-btn").onclick = () =>
   run(async () => {
-    const request = {
-      ...currentCase(),
-      analysis: state.analysis,
-      selected_option_id: state.selected,
-      recipient_role: $("recipient-role").value,
-    };
     const format = $("notice-format").value;
-    const notice = await api("/generate-notice", { ...request, format });
-    const markdown =
-      format === "markdown" ? notice : await api("/generate-notice", { ...request, format: "markdown" });
+    const notice = await api("/generate-notice", noticeRequest(format));
     state.notice = notice;
-    state.markdown = markdown.body;
+    state.exportFailed = false;
+    state.markdown = format === "markdown" ? notice.body : "";
     state.view = format === "markdown" ? "preview" : "original";
     renderNotice();
     step(3);
+    if (!state.markdown) void fetchMarkdown();
   });
 function renderNotice(printing = false) {
   const n = state.notice;
@@ -883,13 +1028,18 @@ function renderNotice(printing = false) {
     ),
   );
   $("original").hidden = n.format === "markdown";
-  $("original").textContent = n.format === "json" ? "JSON" : t("Plain text", "सादा पाठ");
+  $("original").textContent =
+    n.format === "json" ? t("Notice JSON", "नोटिस JSON") : t("Plain text", "सादा पाठ");
+  $("notice-download").hidden = n.format === "markdown";
+  $("notice-download").textContent =
+    n.format === "json" ? t("↓ Notice JSON", "↓ नोटिस JSON") : t("↓ Notice .txt", "↓ नोटिस .txt");
+  exportControls();
   for (const id of ["preview", "raw", "original"])
     $(id).setAttribute("aria-pressed", String(state.view === id));
   show("copy-feedback");
   const body = $("notice-body");
   body.replaceChildren();
-  if (!printing && state.view !== "preview") {
+  if (!state.markdown || (!printing && state.view !== "preview")) {
     body.append(node("pre", state.view === "raw" ? state.markdown : n.body));
     return;
   }
@@ -944,15 +1094,34 @@ $("copy").onclick = async () => {
   }
 };
 function download(name, type, content) {
+  const number = state.invoice.invoice_number || null;
+  if (
+    number !== state.notice.invoice_number ||
+    number !== state.analysis.invoice_number ||
+    number !== state.breakdown.invoice_number ||
+    number !== (field("invoice_number").value.trim() || null)
+  ) {
+    error(t("Invoice number changed. Compare options again.", "चालान संख्या बदल गई है। विकल्प फिर से देखें।"));
+    return;
+  }
+  const id = state.notice.case_id.replace(/[^\p{L}\p{M}\p{N}._-]+/gu, "-").slice(0, 100);
   const url = URL.createObjectURL(new Blob([content], { type }));
   const link = document.createElement("a");
   link.href = url;
-  link.download = name;
+  link.download = id + "-" + name;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 $("download").onclick = () =>
   download("conciliation-draft.md", "text/markdown;charset=utf-8", state.markdown);
+$("notice-download").onclick = () => {
+  const json = state.notice.format === "json";
+  download(
+    json ? "notice.json" : "notice.txt",
+    json ? "application/json" : "text/plain;charset=utf-8",
+    state.notice.body,
+  );
+};
 $("json").onclick = () => {
   const { raw_text_preview, ...invoice } = state.invoice;
   const n = state.notice;
@@ -961,6 +1130,7 @@ $("json").onclick = () => {
     "application/json",
     JSON.stringify(
       {
+        case_id: n.case_id,
         extracted_data: invoice,
         interest_breakdown: state.breakdown,
         analysis: state.analysis,
@@ -994,6 +1164,7 @@ function language(lang) {
   healthLabel();
   readiness();
   if (state.invoice) {
+    extractedSource();
     roleGate();
     assumptions();
     badges();

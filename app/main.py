@@ -157,6 +157,7 @@ def upload_case(
         breakdown = None
     return CaseUploadResponse(
         filename=filename,
+        amount_basis=invoice.amount_basis,
         identifier_checks=invoice.checks,
         extracted_data=invoice,
         interest_breakdown=breakdown,
@@ -176,6 +177,8 @@ def review_case(invoice: InvoiceData) -> InterestBreakdown:
 
 
 def _verify_case(payload: CaseInput) -> None:
+    if payload.extracted_data.invoice_number != payload.interest_breakdown.invoice_number:
+        raise HTTPException(422, "Invoice number changed. Review Step 1 and recalculate.")
     if payload.interest_breakdown.as_of > datetime.now(IST).date():
         raise HTTPException(
             422, "A future estimate date is not supported. Recalculate the invoice."
@@ -199,6 +202,8 @@ def analyze_dispute(payload: DisputeAnalyzeRequest) -> DisputeAnalysisResponse:
 
 @app.post("/generate-notice")
 def generate_notice(payload: NoticeGenerateRequest) -> NoticeGenerateResponse:
+    if payload.analysis.invoice_number != payload.extracted_data.invoice_number:
+        raise HTTPException(422, "Invoice number changed. Compare options again before drafting.")
     if not payload.extracted_data.seller or not payload.extracted_data.buyer:
         raise HTTPException(422, "Enter the supplier and buyer names in Step 1 before drafting.")
     if (payload.analysis.seller, payload.analysis.buyer) != (

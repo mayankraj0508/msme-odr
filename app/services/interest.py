@@ -92,6 +92,9 @@ def calculate_interest(
     _validate_roles(invoice)
     as_of = reference_date or datetime.now(IST).date()
     deadline, reason = _deadline(invoice)
+    preview_only = any(
+        day and day > as_of for day in (invoice.invoice_date, invoice.acceptance_date)
+    )
     payments = sorted(invoice.payments, key=lambda p: (p.date, p.kind, p.amount))
     rates = sorted(invoice.rate_periods, key=lambda r: r.effective_from)
     starts = [r.effective_from for r in rates]
@@ -101,16 +104,13 @@ def calculate_interest(
         raise ValueError(
             "Payments, credits and rate changes cannot be later than the estimate date."
         )
-    net_label = "payable" in invoice.amount_source or invoice.amount_source.startswith("net ")
-    if invoice.payments and (
-        invoice.amount_source in {"balance due", "amount due", "outstanding amount"}
-        or (
-            net_label
-            and any(
-                note.startswith("Payment or credit mentioned") for note in invoice.extraction_notes
-            )
+    if len({(p.date, p.kind, p.amount) for p in payments}) != len(payments):
+        raise ValueError(
+            "Duplicate payment or credit with the same date, type and amount. "
+            "Remove the duplicate or combine separate matching entries into one total."
         )
-    ):
+    is_balance = invoice.amount_basis == "balance"
+    if payments and is_balance:
         raise ValueError(
             "Enter the original gross invoice amount before subtracting payments or credits."
         )
@@ -135,7 +135,14 @@ def calculate_interest(
         return RBI_BANK_RATE_PERCENT, "configured"
 
     annual = rate_at(as_of)[0] * 3
-    days = max(0, (as_of - deadline).days)
+    # Every adjustment is positive and effective at the start of its date.
+    # When the last one clears principal, its day earns no interest.
+    through = as_of
+    if preview_only:
+        through = deadline
+    elif not net:
+        through = payments[-1].date - timedelta(days=1) if payments else deadline
+    days = max(0, (through - deadline).days)
     ledger = []
     months = remaining = 0
     period = None
@@ -144,10 +151,10 @@ def calculate_interest(
     boundaries = set(starts) | {payment.date for payment in payments}
     with localcontext() as context:
         context.prec = 40
-        while start <= as_of:
+        while start <= through:
             anniversary = _anniversary(deadline, months + 1)
             period = (anniversary - start).days + 1
-            end = min(anniversary, as_of)
+            end = min(anniversary, through)
             cuts = sorted(day for day in boundaries if start < day <= end)
             for stop in [*cuts, end + timedelta(days=1)]:
                 principal = (
@@ -190,6 +197,9 @@ def calculate_interest(
                 remaining = (end - _anniversary(deadline, months)).days
         interest = accrued.quantize(PAISA, rounding=ROUND_HALF_UP)
     return InterestBreakdown(
+        invoice_number=invoice.invoice_number,
+        preview_only=preview_only,
+        amount_basis=invoice.amount_basis,
         invoice_amount=invoice.amount,
         remaining_balance=float(balance),
         principal=float(net),
@@ -213,10 +223,14 @@ def calculate_interest(
         period_days=period,
         annual_interest_rate_percent=float(annual),
         accrued_interest=float(interest),
-        total_payable=float(net + interest),
-        rule_applied=(
+        total_payable=0 if preview_only else float(net + interest),
+        rule_applied="Future invoice or acceptance date. Check dates before making any proposal."
+        if preview_only
+        else (
             f"Section 15. {reason} Pay by {deadline}. Section 16 runs from {deadline + timedelta(days=1)} "
-            f"if unpaid. As of {as_of}, {days} days past deadline. INR {gross:.2f} less payments "
+            f"if unpaid. As of {as_of}, {days} overdue days with unpaid principal. "
+            f"{'Reported balance used throughout' if is_balance else 'Gross invoice'} "
+            f"INR {gross:.2f} less payments "
             f"{paid:.2f}, credits {credits:.2f} and disputed {disputed:.2f} leaves {net:.2f}. "
             "Exclude disputed principal throughout. Apply payments and credits at the start of their date. "
             f"Annual rate at estimate date = 3 × {rate_at(as_of)[0]}% = {annual}% ({rate_at(as_of)[1]}). "

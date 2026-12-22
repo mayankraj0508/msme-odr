@@ -125,6 +125,8 @@ def check(browser, width):
     expect(page.locator("#invoice-facts")).to_contain_text("2,38,000.75")
     expect(page.locator("#math")).to_contain_text("2,28,000.75")
     expect(page.locator("#math h3")).to_contain_text(["Section 15", "Section 16", "Section 18"])
+    expect(page.locator("#math")).to_contain_text("TF-IDF")
+    expect(page.locator("#math")).to_contain_text("No LLM")
     assert "`" not in page.inner_text("#math")
     expect(page.locator("#seller_gstin")).to_have_text("Checksum passes")
     fits()
@@ -168,6 +170,7 @@ def check(browser, width):
         with page.expect_download() as d:
             page.click(button)
         content = d.value.path().read_text()
+        assert "INV-2026-0412" in d.value.suggested_filename
         if button == "#download":
             assert content.strip() == raw.strip()
         else:
@@ -196,6 +199,7 @@ def check(browser, width):
     page.click("#notice-btn")
     expect(page.locator("#notice-body pre")).to_be_visible()
     draft = json.loads(page.locator("#notice-body").inner_text())
+    expect(page.locator("#preview")).to_be_enabled()
     page.emulate_media(media="print")
     with pymupdf.open(stream=page.pdf(format="A4"), filetype="pdf") as printed:
         text = " ".join(sheet.get_text() for sheet in printed)
@@ -314,10 +318,93 @@ def check_terms(browser):
     page.close()
 
 
+def check_manual_print_and_exports(browser):
+    page = browser.new_page(viewport={"width": 390, "height": 844})
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.goto(BASE + "/ui", timeout=120_000)
+
+    def printed():
+        with pymupdf.open(stream=page.pdf(format="A4"), filetype="pdf") as pdf:
+            return " ".join(sheet.get_text() for sheet in pdf)
+
+    expect(page.locator("#step-hint")).to_contain_text("Step 2")
+    expect(page.locator("#step-hint")).to_contain_text("Step 3")
+    page.set_input_files(
+        "#invoice-file",
+        {"name": "scan.pdf", "mimeType": "application/pdf", "buffer": b"%PDF-bad"},
+    )
+    page.click("#upload-btn")
+    expect(page.locator("#error")).to_contain_text("422")
+    page.click("#manual")
+    expect(page.locator("#error")).to_be_hidden()
+    expect(page.locator("#source")).to_contain_text("Entered manually")
+    for key, value in [
+        ("seller", "North Works"),
+        ("buyer", "Delta Ltd"),
+        ("invoice_number", "DEMO/25"),
+        ("invoice_date", "2024-01-16"),
+        ("amount", "10000"),
+    ]:
+        page.fill("#review-" + key, value)
+    expect(page.locator("#compare-hint")).to_contain_text("Confirm both roles")
+    page.check("#confirm")
+    assert "North Works" in printed()
+    page.click("#analyze-btn")
+    expect(page.locator("#step2")).to_be_visible()
+    expect(page.locator("#step-hint")).to_contain_text("Step 3")
+    assert "Prompt payment" in printed()
+    page.locator(".option-card").first.click()
+
+    def fail_markdown(route):
+        if route.request.post_data_json["format"] == "markdown":
+            route.fulfill(status=503, json={"detail": "Preview unavailable"})
+        else:
+            route.continue_()
+
+    page.route("**/generate-notice", fail_markdown)
+    for fmt in ("json", "text"):
+        page.select_option("#notice-format", fmt)
+        page.click("#notice-btn")
+        expect(page.locator("#notice-body pre")).to_contain_text("North Works")
+        expect(page.locator("#export-status")).to_contain_text("still download")
+        expect(page.locator("#preview")).to_be_disabled()
+        expect(page.locator("#step-hint")).to_be_hidden()
+        assert "North Works" in printed()
+        for button in ("#notice-download", "#json"):
+            with page.expect_download() as download:
+                page.click(button)
+            item = download.value
+            assert item.suggested_filename.startswith("DEMO-25-")
+            content = item.path().read_text()
+            if button == "#json":
+                data = json.loads(content)
+                assert data["case_id"] == data["analysis"]["invoice_number"] == "DEMO/25"
+                assert data["extracted_data"]["extraction_method"] == "manual"
+            elif fmt == "json":
+                assert json.loads(content)["invoice"]["invoice_number"] == "DEMO/25"
+                assert item.suggested_filename.endswith("notice.json")
+            else:
+                assert "North Works" in content and item.suggested_filename.endswith(".txt")
+        if fmt == "json":
+            page.click("#step3 .back")
+    page.unroute("**/generate-notice", fail_markdown)
+    page.click("#retry-markdown")
+    page.click("#preview")
+    expect(page.locator("#notice-body h1")).to_contain_text("DEMO/25")
+    page.locator("nav button").first.click()
+    page.fill("#review-invoice_number", "DEMO/26")
+    expect(page.locator("nav button").last).to_be_disabled()
+    assert not errors, errors
+    page.close()
+    print("PASS manual recovery, prerequisite hints, print all steps, primary exports and retry")
+
+
 if __name__ == "__main__":
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH"))
         for width in (1280, 390):
             check(browser, width)
         check_terms(browser)
+        check_manual_print_and_exports(browser)
         browser.close()

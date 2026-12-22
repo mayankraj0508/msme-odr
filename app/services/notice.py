@@ -16,8 +16,9 @@ from app.schemas import (
 
 LANGUAGE = {
     "draft": "English draft. Legislative references are summaries, not official quotations.",
-    "hi_summary": "यह अंग्रेज़ी मसौदे का सार है। यह कानूनी सलाह या परिषद का निर्णय नहीं है।",
+    "hi_summary": "यह अंग्रेज़ी मसौदे का संक्षिप्त सार है। इसे कानूनी सलाह या परिषद का फ़ैसला न मानें।",
     "registry": "Offline syntax checks only. No government registry was queried.",
+    "method": "Fixed rules calculate the amounts. TF-IDF ranks local legal summaries. No LLM interprets the case.",
 }
 
 DISCLAIMER = (
@@ -45,6 +46,9 @@ def build_notice(request: NoticeGenerateRequest) -> NoticeGenerateResponse:
         if explicit
         else "No option selected. Showing the most even interest split, using display order for ties."
     )
+    if request.interest_breakdown.preview_only:
+        subject = f"Date review only — {case_id}"
+        selection_note = "Date review only. No terms proposed."
     packet = _packet(request, selected, case_id, subject, selection_note)
     body = _render(packet, request.format)
     return NoticeGenerateResponse(
@@ -94,6 +98,39 @@ def _subject(role: str, invoice: InvoiceData, case_id: str) -> str:
     )
 
 
+def _hindi_summary(request: NoticeGenerateRequest, offer: SettlementOption) -> str:
+    invoice, audit = request.extracted_data, request.interest_breakdown
+    if audit.preview_only:
+        return "चालान या स्वीकृति की तिथि भविष्य की है। कृपया तिथि जाँचें। भुगतान का कोई प्रस्ताव नहीं बनाया गया है।"
+    if not audit.days_overdue:
+        return (
+            f"भुगतान की समय सीमा अभी बाकी है। {_rupees(audit.principal)} की राशि केवल जानकारी के लिए है। "
+            "देरी का कोई ब्याज नहीं जोड़ा गया है।"
+        )
+    if audit.principal:
+        basis = (
+            f"अविवादित मूलधन {_rupees(audit.principal)} है। "
+            f"इस प्रस्ताव में {_rupees(offer.interest_payable)} ब्याज शामिल है।"
+        )
+    else:
+        basis = "मूलधन का हिसाब पूरा हो चुका है। जाँच लें कि ब्याज अब भी बाकी है।"
+    if offer.id == "fast-track-waiver":
+        timing = "पूरी राशि समझौते के 15 दिन के भीतर एक बार में दी जाएगी।"
+    elif offer.id == "structured-installments":
+        timing = (
+            f"भुगतान {offer.installment_count} किस्तों में होगा। "
+            "पहली किस्त समझौते के 30 दिन बाद और उसके बाद हर 30 दिन में एक किस्त दी जाएगी।"
+            if offer.installment_count > 1
+            else "पूरी राशि समझौते के 30 दिन बाद एक बार में दी जाएगी।"
+        )
+    else:
+        timing = "ब्याज में कोई छूट नहीं दी गई है। भुगतान की तारीख तय नहीं हुई है।"
+    return (
+        f"दोनों पक्षों की सहमति होने पर खरीदार {invoice.buyer} आपूर्तिकर्ता {invoice.seller} को "
+        f"कुल {_rupees(offer.total_payable)} का भुगतान करेगा। {basis} {timing}"
+    )
+
+
 def _packet(
     request: NoticeGenerateRequest,
     selected: SettlementOption,
@@ -112,22 +149,24 @@ def _packet(
         else "Please review the invoice, delivery records and proposed terms. Confirm the unpaid amount "
         "or identify disputed items in writing and propose a date for conciliation."
     )
-    if not breakdown.days_overdue:
+    if breakdown.preview_only:
+        request_text = (
+            "Future invoice or acceptance date. This is a preview only. "
+            "Correct the dates before comparing terms. No payment is requested."
+        )
+    elif not breakdown.days_overdue:
         request_text = "The payment deadline has not passed. This is a preview only. No overdue payment is claimed."
-    instalments = (
-        f" {selected.installment_count} किस्तों में"
-        if selected.id == "structured-installments" and selected.installment_count > 1
-        else ""
-    )
-    language = {
-        **LANGUAGE,
-        "hi_case": (
-            f"प्रस्ताव है कि खरीदार {invoice.buyer} आपूर्तिकर्ता {invoice.seller} को "
-            f"{_rupees(selected.total_payable)} का भुगतान{instalments} करे।"
-            if breakdown.days_overdue
-            else f"भुगतान की अंतिम तिथि अभी नहीं बीती है। {_rupees(selected.total_payable)} की यह गणना केवल उदाहरण के लिए है।"
-        ),
-    }
+    elif not breakdown.principal:
+        request_text = (
+            "Principal has been paid or credited in full. This interest-only proposal assumes "
+            "the accrued interest remains unpaid. Verify the interest payment record before use."
+        )
+    if breakdown.amount_basis == "balance":
+        request_text += (
+            " The reported balance is used throughout. Earlier payments and interest "
+            "cannot be reconstructed without the gross amount and dated adjustments."
+        )
+    language = {**LANGUAGE, "hi_case": _hindi_summary(request, selected)}
     return {
         "subject": subject,
         "language": language,
@@ -152,6 +191,7 @@ def _packet(
             "due_date": _date_text(invoice.due_date),
             "acceptance_date": _date_text(invoice.acceptance_date),
             "amount": _money(invoice.amount, currency),
+            "amount_basis": breakdown.amount_basis,
             "currency": currency,
             "has_written_agreement": invoice.has_written_agreement,
         },
@@ -254,8 +294,26 @@ def _render_markdown(packet: dict) -> str:
             if invoice["due_date"] != "not supplied"
             else "Written due date missing. The 45-day cap is an assumption."
         )
-    rate = audit["bank_rate_override"] or audit["configured_bank_rate_percent"]
-    source = "user override" if audit["bank_rate_override"] else "configured estimate"
+    if audit["preview_only"]:
+        return (
+            "\n\n".join(
+                [
+                    f"# {packet['subject']}",
+                    packet["request"],
+                    language["hi_case"],
+                    packet["disclaimer"],
+                ]
+            )
+            + "\n"
+        )
+    first = audit["ledger"][0] if audit["ledger"] else None
+    amount_label = "Reported balance" if audit["amount_basis"] == "balance" else "Gross amount"
+    rate_line = (
+        f"- Initial bank rate: {first['bank_rate_percent']}% ({first['source']}, "
+        f"first accrual on {first['start']})"
+        if first
+        else "- No bank rate applied. No interest accrued."
+    )
     lines = [
         f"# {packet['subject']}",
         "",
@@ -287,7 +345,7 @@ def _render_markdown(packet: dict) -> str:
         "",
         f"- Supplier: {invoice['seller']}",
         f"- Buyer: {invoice['buyer']}",
-        f"- Invoice date: {invoice['invoice_date']} · Gross amount: {_rupees(invoice['amount'])}",
+        f"- Invoice date: {invoice['invoice_date']} · {amount_label}: {_rupees(invoice['amount'])}",
         f"- Acceptance or deemed acceptance: {acceptance}",
         f"- Payment terms: {terms}",
         f"- Section 15 deadline: {audit['payment_deadline']} · {audit['days_overdue']} days overdue as of {audit['as_of']}",
@@ -301,7 +359,7 @@ def _render_markdown(packet: dict) -> str:
         f"- Disputed amount excluded throughout: {_rupees(audit['disputed_amount'])}",
         # Keep the plain decimal principal for clients that reconcile the exported ledger.
         f"- Undisputed principal (INR): {audit['principal']:.2f}",
-        f"- Initial bank rate: {rate}% ({source})",
+        rate_line,
         *[
             f"- Bank rate from {r['effective_from']}: {r['bank_rate_percent']}% (user entry)"
             for r in audit["rate_periods"]
@@ -316,7 +374,7 @@ def _render_markdown(packet: dict) -> str:
         "",
         packet["statute"],
         "",
-        language["draft"] + " " + language["registry"],
+        language["draft"] + " " + language["registry"] + " " + language["method"],
         "",
         packet["disclaimer"],
         "",

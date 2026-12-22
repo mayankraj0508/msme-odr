@@ -2,6 +2,8 @@
 
 This stateless FastAPI MVP reads a single INR invoice with optional payments, credit notes and disputes, estimates delayed-payment interest for an eligible micro or small supplier, compares three proposals and drafts a Section 18 conciliation notice. It does not verify eligibility, send a notice, file a reference or issue a Council award. Seek professional review before relying on the figures or terms.
 
+**What the system does** — Fixed rules calculate the estimates and proposals. TF-IDF ranks three bundled legal summaries against fixed English queries. All three are returned as deterministic reference material. The ranking does not change the calculation. No LLM reasons about the case or gives legal advice. GSTIN and Udyam checks are offline, rates are supplied locally, and Samadhaan filing is separate.
+
 ## Run locally
 
 Use Python 3.12. From the project root on macOS or Linux run
@@ -17,7 +19,7 @@ On Windows PowerShell activate with `.\.venv\Scripts\Activate.ps1`. Open [the UI
 
 ## Demonstrate the workbench
 
-1. Open `/ui`, choose **Try a sample invoice** or upload a synthetic invoice. The demo button sends the same PDF through the real multipart route. The sample GSTINs intentionally illustrate why a pattern alone cannot establish validity.
+1. Open `/ui`, choose **Try a sample invoice** or upload a synthetic invoice. The demo uses the real multipart route. The sample GSTINs intentionally fail checksum validation. **Enter manually** opens the same review form without a PDF, including after a failed upload.
 2. Check the named supplier and billed buyer against the PDF. Swap roles moves the GSTINs too. Edit the gross amount and dates, record adjustments, confirm both roles, and open the calculation audit. Check only documents you actually hold. The checklist is informal and does not establish eligibility.
 3. Select a proposal, recipient and output format. Use the EN/हिंदी toggle without losing form state. The main draft, legal summaries and some server diagnostics remain in English. The Hindi summary in each notice is informational. Preview, copy Markdown, download the draft or case JSON, or print. None of these actions files or delivers anything.
 4. Errors preserve the last successful result and edits. Replacing an existing invoice requires confirmation. Changes invalidate dependent results. Refreshing or closing the tab clears the session. Downloaded files contain names, invoice details and amounts. Store them securely.
@@ -31,7 +33,7 @@ Download [synthetic invoice INV-2026-041](tests/fixtures/INV-2026-041.pdf) and u
 3. Return to **Invoice & roles**. Check **Written payment terms confirmed** to match the PDF. Compare and draft again. The agreed date and the 45-day limit both fall on 15 June 2026. The amounts depend on the estimate date and bank rate.
 4. Read the ledger from the calculation audit. A monthly rest capitalises interest. An intermediate split tracks a payment or rate change. The final partial period has no extra compounding. The score measures symmetry of interest concessions only.
 
-The Markdown and text drafts focus on the selected offer. The JSON notice retains all offers and cited rules. The case summary includes the ledger and selected proposal. Printing from any view uses the formatted English draft with its Hindi summary. Legacy decimal money fields in JSON and the plain principal line in the Markdown ledger are retained for reconciliation.
+**Notice JSON** exports the recipient's draft, including all offers and cited rules. **Case JSON** exports the reviewed inputs, ledger, comparison, selection and document checklist. Downloads use the invoice number with unsafe filename characters replaced, or `case-unnumbered`. A failed secondary Markdown request leaves the original notice and case available. Printing uses the current step. Step 3 prints the formatted English draft and Hindi summary when available, otherwise the original result. Legacy decimal money fields in JSON and the plain principal line in Markdown are retained for reconciliation.
 
 ## API and input contract
 
@@ -42,6 +44,8 @@ The Markdown and text drafts focus on the selected offer. The JSON notice retain
 - `POST /generate-notice` takes those same invoice and breakdown fields plus the full `analysis` from step two. Choose `selected_option_id`, `recipient_role` (buyer, seller, msefc) and `format` (markdown, text, json). Defaults are highest score with display order breaking ties, buyer and Markdown. The UI requires explicit selection. Supply both party names before drafting. Print or save as PDF via the browser.
 - Both later steps validate calculations against the supplied as-of date and current rate. The notice step also verifies the offers, rule text and scores. This checks internal consistency, not document authenticity. Recalculate older responses if the schema or rate changes. The supplier always maps to `seller` and the billed customer to `buyer`. Changing the notice recipient preserves those roles. Version 0.6.0 binds both names to the calculation and analysis. Re-run upload or review before reusing an older response. The UI requires a matching `confirmed_roles` pair. For existing API clients, unchanged parties can still proceed without explicit confirmation. A detected inversion relative to `extracted_roles` needs fresh confirmation. Both fields are supplied by the client and provide no identity authentication.
 - JSON errors use `detail`. HTTP 400 indicates malformed input, 413 a size limit, 415 a non-PDF upload media type, 422 unreadable or inconsistent data, 503 a busy reader and 500 an unexpected failure. The API accepts one invoice and assumes INR for unmarked totals. JSON requests are limited to 256 KiB. The browser waits up to 90 seconds per request. Requests are stateless and can be retried.
+- Unknown JSON fields and boolean amounts or rates return 422. A manual case uses `extraction_method="manual"`. The breakdown and analysis carry `invoice_number`. After a change, review and compare again. This checks consistency within a stateless request. It cannot authenticate the original PDF.
+- Future invoice or acceptance dates set `preview_only` on the breakdown. The UI requires a correction. API previews retain the three option IDs with zero proposed amounts, no payment schedule and a date-review message.
 
 ### Optional OCR and deployment limits
 
@@ -108,7 +112,10 @@ Refer to the MSMED Act 2006, Sections 2(b), 15, 16, 17 and 18. The bundled notes
 - Without confirmed written payment terms, deadline D = A + 15 days. The appointed day is the next day.
 - With written terms, D = min(agreed due date, A + 45 days). A missing written due date uses the 45-day outer limit as a labelled assumption. Confirm the actual agreement. A written due date before acceptance is rejected.
 
-**Section 16.** Estimate through T, the current date in India at upload or review. Days overdue = max(0, T − D). No interest accrues through D. Disputed principal is excluded for the entire estimate. Each payment or credit goes to principal at the beginning of its date. If an invoice has already been reduced, reconstruct gross and dated entries before use. Check this allocation assumption against the relevant agreement.
+**Section 16.** Estimate as of the current date in India at upload or review. T is the last day with unpaid undisputed principal, capped at today. An adjustment clearing principal on a given date stops accrual at the end of the previous day. Days overdue = max(0, T − D), or zero if there was never any undisputed principal. Disputed principal is excluded throughout. Each payment or credit goes to principal at the beginning of its date. Check this allocation assumption against the relevant agreement.
+
+- A zero payable or explicit paid-in-full status blocks extraction. For `amount_basis="balance"`, the reported net amount is used throughout and earlier accrual may be understated. Enter the original gross amount and dated adjustments to reconstruct the history. Identical date, type and amount entries are blocked. Combine verified separate matching entries into one total.
+- A settled invoice with no accrued interest cannot generate proposals. Cleared principal with positive accrued interest permits **interest-only** discussion, subject to checking the interest remains unpaid. A fully disputed remaining balance requires reconciliation. The number of instalments is capped at the number of available paise.
 
 - Remaining balance = gross − payments − credits. Undisputed principal = remaining balance − disputed amount.
 - Configured bank rate defaults to an illustrative 6.75%. A supplied initial rate replaces it. The latest dated rate effective on each segment start then takes precedence. Verify historical RBI notifications. No live lookup is made.
@@ -140,7 +147,7 @@ Anniversaries use the original day of D, clamped to each month end. For a 31 Jan
 
 For instalments divide total paise by n. The first remainder payments get one extra paisa. Each must be positive. A reference to the MSEFC may lead to conciliation and, if unsuccessful, arbitration. The Section 18(5) 90-day decision period runs from reference and is not a collection promise. Further interest after T is excluded.
 
-The **fairness score** measures interest split symmetry alone. With W = I − H, the score is `round_half_up(100 × (I − abs(H − W)) / I)` to the nearest integer. If I is zero all offers score 100. For INR 300 of interest the scores are 100, 67 and 0. Full recovery scoring zero means an entirely one-sided allocation of interest, with no judgment on the validity of the claim. The API returns the maximum as the headline and the UI and draft show the selected score. The separate `risk_level` is a delay band only. Zero days is low, 1–45 medium, above 45 high. The 45-day benchmark uses one maximum written credit window for comparison. It does not extend D or predict outcomes.
+The **fairness score** measures interest split symmetry alone. With W = I − H, the score is `round_half_up(100 × (I − abs(H − W)) / I)` to the nearest integer. If I is zero all offers score 100. For INR 300 of interest the scores are 100, 67 and 0. Full recovery scoring zero means an entirely one-sided allocation of interest, with no judgment on the validity of the claim. The API returns the maximum as the headline and the UI and Notice JSON show the selected score. The separate `risk_level` is a delay band only. Zero days is low, 1–45 medium, above 45 high. The 45-day benchmark uses one maximum written credit window for comparison. It does not extend D or predict outcomes.
 
 ## Verification
 
@@ -154,7 +161,7 @@ ruff check app scripts tests
 node --check frontend/app.js
 ```
 
-Expect 173 passing tests with English Tesseract installed (the optional OCR integration test skips when the executable is absent), two PASS lines, no Ruff findings and no Node output. With a server running, check real Chromium at desktop and mobile widths.
+Expect 210 passing tests with English Tesseract installed (the optional OCR integration test skips when the executable is absent), two PASS lines, no Ruff findings and no Node output. With a server running, check real Chromium at desktop and mobile widths.
 
 ```sh
 python -m pip install playwright
@@ -162,14 +169,14 @@ python -m playwright install chromium
 python scripts/check_ui.py http://127.0.0.1:8000
 ```
 
-Alternatively set `CHROMIUM_PATH` to an installed Chromium executable. Expect PASS lines at 1280px and 390px and one per written-terms scenario. The checks cover failed upload, 422 and 500 retries at all steps, field corrections, comparison, keyboard selection, Markdown and JSON, clipboard copy, exports, print mode and one page navigation. Use localhost or HTTPS for clipboard access.
+Alternatively set `CHROMIUM_PATH` to an installed Chromium executable. Expect five PASS lines covering 1280px and 390px, both written-terms scenarios and manual recovery with failed secondary exports. The checks cover failed upload, 422 and 500 retries at all steps, field corrections, comparison, keyboard selection, Markdown and JSON, clipboard copy, exports, print mode and one page navigation. Use localhost or HTTPS for clipboard access.
 
 ## Render checklist
 
 1. Connect `mayankraj0508/msme-odr` branch `main` at the repository root. Apply `render.yaml` or confirm the existing service has equivalent settings. Verify the deployed commit in the Render dashboard. An existing manual service may ignore Blueprint changes.
 2. Build with `pip install -r requirements.txt` on Python 3.12.14. Start with `uvicorn app.main:app --host 0.0.0.0 --port $PORT`. The Procfile uses the same command. Set the health path to `/health`.
 3. Keep `ENABLE_OCR=0` unless the installation and resource budget are verified. Set `RBI_BANK_RATE_PERCENT` to a verified value before relying on estimates. Leave `ALLOWED_ORIGINS` empty for same-origin use or supply comma-separated exact browser origins. Render’s RENDER_EXTERNAL_URL is always included when set. The Blueprint lists `https://msme-odr.onrender.com`. Avoid wildcard access. Local overrides can go in an untracked `.env` file.
-4. After a successful build and deploy, run the checks below. Expect HTTP 200 throughout, JS and CSS media types, version 0.6.1 and all four browser PASS lines. Allow for a cold start.
+4. After a successful build and deploy, run the checks below. Expect HTTP 200 throughout, JS and CSS media types, version 0.6.1 and all five browser PASS lines. Allow for a cold start.
 
 ```sh
 base=https://msme-odr.onrender.com
