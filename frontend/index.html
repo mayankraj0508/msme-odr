@@ -87,8 +87,8 @@
                   <path stroke="#714413" d="M66 48h12m-12 4h12m-11-4h3a4.5 4.5 0 0 1 0 9h-3l8 6" />
                 </svg>
                 <h3 id="filename" data-hi="चालान की PDF यहाँ छोड़ें">Drop your invoice PDF here</h3>
-                <p data-hi="स्पष्ट, खोजने योग्य PDF चुनें। स्कैन के लिए पहले OCR करें।">
-                  Use a searchable PDF. For scans, run OCR before uploading.
+                <p data-hi="अधिकतम 20 पन्ने। यदि कुल राशि चुनी नहीं जा सकती, तो पहले OCR करें।">
+                  Up to 20 pages. If you can’t select the total, run OCR first.
                 </p>
                 <input
                   hidden
@@ -125,7 +125,7 @@
                 </div>
               </div>
               <div class="demo">
-                <span data-hi="चालान नहीं है?">No invoice handy?</span>
+                <span data-hi="पहली बार यहाँ आए हैं?">Exploring the workbench?</span>
                 <button class="link" type="button" id="sample" disabled>
                   <span data-hi="नमूना आज़माएँ">Try a sample invoice</span> →
                 </button>
@@ -139,11 +139,13 @@
               <p id="source"></p>
               <div id="notes"></div>
               <p
-                class="caution"
-                data-hi="केवल अनुमान। बैंक दरें बदल सकती हैं। ऐतिहासिक दरें और स्वीकृति तिथि जाँचें। यह कानूनी सलाह या परिषद का निर्णय नहीं है।"
+                class="sample-note"
+                id="sample-note"
+                hidden
+                data-hi="यह एक नमूना चालान है। दोनों काल्पनिक GSTIN में जानबूझकर गलत चेकसम रखे गए हैं। आप आगे बढ़ सकते हैं।"
               >
-                Estimate only. Bank rates can change. Verify historical rates and acceptance before
-                relying on this calculation. No legal advice or Council award.
+                Sample invoice · Both fictional GSTINs intentionally fail the checksum check. You can
+                continue.
               </p>
               <div class="fields">
                 <label
@@ -165,14 +167,17 @@
                   ><span data-hi="उद्यम संख्या">Udyam number</span
                   ><input id="review-udyam_number" maxlength="40" /><small id="udyam_number"></small
                 ></label>
-                <p data-hi="केवल प्रारूप की जाँच। सरकारी रजिस्ट्री से सत्यापन नहीं किया गया।">
-                  Offline syntax checks only. No government registry verification.
+                <p
+                  data-hi="केवल GSTIN के प्रारूप और चेकसम तथा उद्यम संख्या के प्रारूप की जाँच होती है। सरकारी रजिस्ट्री से सत्यापन नहीं होता।"
+                >
+                  We check GSTIN format and checksum, and Udyam format only. No government registry is
+                  queried.
                 </p>
               </div>
               <label class="confirm"
                 ><input id="confirm" type="checkbox" /><span
-                  data-hi="मैंने चालान में दोनों पक्षों की भूमिकाएँ जाँच ली हैं।"
-                  >I checked both roles against the invoice.</span
+                  data-hi="मैंने चालान से आपूर्तिकर्ता और खरीदार के नाम मिला लिए हैं।"
+                  >I’ve checked the supplier and buyer against the invoice.</span
                 ></label
               >
               <h2 data-hi="चालान का विवरण">Invoice details</h2>
@@ -182,7 +187,7 @@
                   ><input id="review-invoice_number" maxlength="200"
                 /></label>
                 <label
-                  ><span data-hi="कुल राशि (₹)">Gross principal (₹)</span
+                  ><span data-hi="कुल राशि (₹)">Gross invoice amount (₹)</span
                   ><input id="review-amount" type="number" min=".01" step=".01" required
                 /></label>
                 <label
@@ -194,7 +199,7 @@
                   ><input type="date" id="review-acceptance_date"
                 /></label>
                 <label
-                  ><span data-hi="लिखित भुगतान तिथि">Written due date</span
+                  ><span data-hi="लिखित भुगतान तिथि">Agreed due date</span
                   ><input type="date" id="review-due_date"
                 /></label>
                 <label
@@ -208,12 +213,7 @@
                   >Written payment terms confirmed</span
                 ></label
               >
-              <p
-                data-hi="स्वीकृति न हो तो चालान तिथि का अनुमान लिया जाता है। विवादित राशि पर पूरी अवधि में ब्याज नहीं जुड़ता।"
-              >
-                Missing acceptance uses the invoice date as a proxy. Disputed principal is excluded
-                throughout.
-              </p>
+              <div id="assumptions" aria-live="polite"></div>
               <details id="adjust">
                 <summary data-hi="पूर्व भुगतान और क्रेडिट नोट">Prior payments &amp; credit notes</summary>
                 <p data-hi="मूल कुल राशि से प्रत्येक कटौती उसकी तारीख से होगी। दो बार न घटाएँ।">
@@ -229,7 +229,7 @@
                   rate from that day.
                 </p>
                 <label
-                  ><span data-hi="प्रारंभिक बैंक दर % (वैकल्पिक)">Initial bank rate % (optional)</span
+                  ><span data-hi="प्रारंभिक बैंक दर % (वैकल्पिक)">Initial bank rate (%) · Optional</span
                   ><input
                     id="review-bank_rate_percent"
                     type="number"
@@ -241,14 +241,14 @@
                 <button type="button" id="add-rate" data-hi="+ दर जोड़ें">+ Add dated rate</button>
               </details>
               <details>
-                <summary data-hi="पक्षों के कथन और किस्तें">Private notes &amp; instalments</summary>
+                <summary data-hi="किस्तें और निजी टिप्पणियाँ">Instalments &amp; private notes</summary>
                 <div class="fields">
                   <label
-                    ><span data-hi="आपूर्तिकर्ता का कथन">Supplier stance</span
+                    ><span data-hi="आपूर्तिकर्ता का कथन">Supplier’s notes</span
                     ><textarea id="seller-stance" maxlength="2000"></textarea>
                   </label>
                   <label
-                    ><span data-hi="खरीदार का कथन">Buyer stance</span
+                    ><span data-hi="खरीदार का कथन">Buyer’s notes</span
                     ><textarea id="buyer-stance" maxlength="2000"></textarea>
                   </label>
                   <label
@@ -259,20 +259,22 @@
               </details>
               <div class="actions end">
                 <button type="button" id="review-btn" data-hi="फिर गणना करें">Recalculate</button>
-                <button class="primary" id="analyze-btn" disabled>
+                <button class="primary" id="analyze-btn" aria-describedby="compare-hint" disabled>
                   <span data-hi="विकल्प देखें">Compare options</span> →
                 </button>
               </div>
+              <p class="action-hint" id="compare-hint" role="status"></p>
             </form>
           </div>
           <aside class="step-card">
+            <div class="kicker" data-hi="एमएसईएफसी · आवेदन से पहले">MSEFC · Before filing</div>
             <div class="bar">
-              <h2 data-hi="समाधान की तैयारी">Samadhaan readiness</h2>
+              <h2 data-hi="समाधान के लिए दस्तावेज़">Samadhaan checklist</h2>
               <span id="count" class="tag">0 / 5</span>
             </div>
             <progress max="5" value="0" aria-label="Documents ready"></progress>
-            <p data-hi="एमएसईएफसी के लिए उपलब्ध रिकॉर्ड चुनें।">
-              Tick the records you have for an MSEFC reference.
+            <p data-hi="अपने पास उपलब्ध दस्तावेज़ चुनें। यह जाँच वैकल्पिक है और गणना के लिए ज़रूरी नहीं है।">
+              Mark the records you have. This optional self-check never blocks a calculation.
             </p>
             <label
               ><input type="checkbox" /><span
@@ -345,11 +347,19 @@
                   <option value="json">JSON</option>
                 </select></label
               >
-              <button class="primary" id="notice-btn" disabled>
+              <button class="primary" id="notice-btn" aria-describedby="draft-hint" disabled>
                 <span data-hi="नोटिस बनाएँ">Draft notice</span> →
               </button>
             </div>
           </div>
+          <p
+            class="action-hint"
+            id="draft-hint"
+            role="status"
+            data-hi="नोटिस बनाने के लिए ऊपर एक प्रस्ताव चुनें।"
+          >
+            Select a proposal above to draft a notice.
+          </p>
         </section>
         <section id="step3" hidden>
           <div class="bar">

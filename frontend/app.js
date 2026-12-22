@@ -63,9 +63,25 @@ async function api(path, body, timeout = 90000) {
       const msg = Array.isArray(detail)
         ? detail.map((x) => x.loc?.slice(1).join(" ") + " " + x.msg).join(". ")
         : detail;
-      throw new Error(
-        `HTTP ${res.status} · ${res.status < 500 && typeof msg === "string" ? msg : t("Server unavailable. Retry after it wakes up. Your edits are safe.", "सर्वर उपलब्ध नहीं है। फिर कोशिश करें। आपके बदलाव सुरक्षित हैं।")}`,
+      let reason = t(
+        "The service is unavailable. Please retry in a moment. Your edits are safe.",
+        "सेवा अभी उपलब्ध नहीं है। थोड़ा रुककर फिर कोशिश करें। आपके बदलाव सुरक्षित हैं।",
       );
+      if (res.status === 503)
+        reason = t(
+          "The service is busy or starting up. Wait a moment and retry.",
+          "सेवा व्यस्त है या शुरू हो रही है। थोड़ी देर बाद फिर कोशिश करें।",
+        );
+      if (res.status < 500 && typeof msg === "string") {
+        reason = msg;
+        if (res.status === 422 && /OCR|searchable PDF/i.test(msg)) {
+          reason = t(
+            msg,
+            "कुल राशि और तारीखें पढ़ी नहीं जा सकीं। मूल PDF भेजें या साफ़, सीधे 300 dpi स्कैन पर OCR चलाएँ। पहले जाँचें कि राशि और तारीखें कॉपी हो सकती हैं।",
+          );
+        }
+      }
+      throw new Error(`HTTP ${res.status} · ${reason}`);
     }
     return data;
   } catch (e) {
@@ -123,6 +139,7 @@ async function health() {
 }
 function step(n, jump = true) {
   state.step = n;
+  document.body.dataset.step = n;
   nav.forEach((button, i) => {
     $("step" + (i + 1)).hidden = i + 1 !== n;
     button.disabled = i === 1 ? !state.analysis : i === 2 ? !state.notice : false;
@@ -137,12 +154,12 @@ function step(n, jump = true) {
   ][n - 1];
   $("intro").textContent = [
     t(
-      "Check your invoice, compare settlement terms and draft a conciliation notice.",
-      "चालान जाँचें, विकल्पों की तुलना करें और सुलह नोटिस बनाएँ।",
+      "Estimate interest on an unpaid invoice, compare offers and draft a notice for conciliation.",
+      "बकाया चालान पर ब्याज का अनुमान लगाएँ, विकल्पों की तुलना करें और सुलह नोटिस का मसौदा बनाएँ।",
     ),
     t(
       "Choose one proposal. All three retain the undisputed principal.",
-      "एक प्रस्ताव चुनें। तीनों में अविवादित मूलधन शामिल है।",
+      "तीनों विकल्पों में अविवादित मूलधन पूरा शामिल है। एक प्रस्ताव चुनें।",
     ),
     t(
       "English discussion draft with a Hindi summary. No legal advice, filing or Council award.",
@@ -166,7 +183,9 @@ all(".back").forEach((button) => (button.onclick = () => step(state.step - 1)));
 function readiness() {
   const count = all("aside input:checked").length;
   $("count").textContent = count + " / 5";
-  document.querySelector("progress").value = count;
+  const progress = document.querySelector("progress");
+  progress.value = count;
+  progress.setAttribute("aria-label", t("Documents ready", "उपलब्ध दस्तावेज़"));
   if (!state.invoice) return;
   const names = {
     invoice_number: t("invoice number", "चालान संख्या"),
@@ -182,7 +201,7 @@ function readiness() {
   if (field("agreement").checked && !field("due_date").value)
     missing.push(t("agreed due date", "देय तिथि"));
   $("missing").textContent = missing.length
-    ? t("Check missing fields — ", "अनुपलब्ध विवरण जाँचें — ") + missing.join(", ")
+    ? t("Check before filing — ", "आवेदन से पहले जाँचें — ") + missing.join(", ")
     : "";
 }
 all("aside input").forEach((el) => (el.onchange = readiness));
@@ -201,7 +220,7 @@ function summary() {
   }
   strip.replaceChildren();
   const chosen = state.analysis?.settlement_options.find((o) => o.id === state.selected);
-  for (const [label, value, extra] of [
+  for (const [label, value, extra, empty] of [
     [t("Gross principal", "कुल मूलधन"), money(b.invoice_amount)],
     [
       t("Balance", "शेष"),
@@ -210,81 +229,224 @@ function summary() {
     ],
     [t("Days overdue", "विलंब के दिन"), b.days_overdue],
     [t("Est. interest", "अनुमानित ब्याज"), money(b.accrued_interest)],
-    [t("Selected total", "चयनित कुल"), money(chosen?.total_payable)],
+    [
+      t("Selected total", "चुनी गई राशि"),
+      chosen ? money(chosen.total_payable) : t("No offer selected", "अभी चयन बाकी है"),
+      null,
+      !chosen,
+    ],
   ]) {
     const box = node("div", "");
     box.append(
       node("small", label),
-      node("strong", value, typeof value === "number" && value ? "tag warn" : ""),
+      node("strong", value, typeof value === "number" && value ? "tag warn" : empty ? "empty" : ""),
     );
     if (extra) box.append(node("small", extra));
     strip.append(box);
   }
+}
+function deadlineBasis() {
+  const accepted = field("acceptance_date").value,
+    proxy = field("invoice_date").value;
+  if (!accepted && !proxy)
+    return t(
+      "Enter the acceptance date or invoice date to calculate a deadline.",
+      "भुगतान की समय सीमा के लिए स्वीकृति या चालान की तिथि भरें।",
+    );
+  const anchor = accepted
+    ? t("Acceptance", "स्वीकृति") + " · " + accepted
+    : t(
+        "Acceptance date missing. Using invoice date ",
+        "स्वीकृति की तिथि नहीं मिली। गणना के लिए चालान की तिथि ली गई है — ",
+      ) + proxy;
+  let terms = t(
+    "No written terms confirmed. Allow 15 days, regardless of the printed due date.",
+    "लिखित शर्तों की पुष्टि नहीं हुई है। चालान पर छपी देय तिथि के बावजूद 15 दिन गिने जाते हैं।",
+  );
+  if (field("agreement").checked) {
+    const due = field("due_date").value;
+    terms = due
+      ? t(
+          `Written terms apply. Use the earlier of ${due} and 45 days after acceptance.`,
+          `लिखित शर्तों के अनुसार ${due} और स्वीकृति के 45 दिन बाद की तिथि में से जो पहले आए, वही लागू होगी।`,
+        )
+      : t(
+          "Agreed date missing. The estimate assumes the full 45 days.",
+          "भुगतान की तय तिथि नहीं मिली। अनुमान के लिए पूरे 45 दिन माने गए हैं।",
+        );
+  }
+  return anchor + " · " + terms;
+}
+function rateBasis() {
+  const initial = field("bank_rate_percent").value;
+  let source = initial
+    ? t(`Your initial bank rate is ${initial}%.`, `आपकी शुरुआती बैंक दर ${initial}% है।`)
+    : state.configuredRate
+      ? t(
+          `The configured bank rate of ${state.configuredRate}% is illustrative.`,
+          `पहले से तय ${state.configuredRate}% बैंक दर केवल उदाहरण है।`,
+        )
+      : t("The initial bank rate is illustrative.", "शुरुआती बैंक दर केवल उदाहरण है।");
+  if ($("rate_periods").childElementCount)
+    source += t(
+      " Dated changes take priority from their effective dates.",
+      " नई दरें अपनी प्रभावी तिथि से लागू होती हैं।",
+    );
+  return (
+    source +
+    t(
+      " Check historical RBI notifications. Rates are not fetched live.",
+      " पुरानी दरें आरबीआई की अधिसूचनाओं से जाँचें। दरें अपने आप अपडेट नहीं होतीं।",
+    )
+  );
+}
+function assumptions() {
+  const box = $("assumptions");
+  box.replaceChildren(node("p", deadlineBasis()), node("p", rateBasis()));
+  if (field("disputed_amount").valueAsNumber > 0)
+    box.append(
+      node(
+        "p",
+        t("Disputed principal is excluded throughout.", "विवादित राशि पूरी अवधि की गणना से बाहर है।"),
+      ),
+    );
+}
+function ledger(rows) {
+  const scroll = node("div", "", "scroll");
+  scroll.tabIndex = 0;
+  const table = document.createElement("table");
+  table.createCaption().textContent = t(
+    "A monthly rest adds accrued interest to the next month’s base. Other rows only split the calculation. Charges are shown to six decimals.",
+    "हर मासिक चक्र के अंत में ब्याज अगले महीने के आधार में जुड़ता है। अन्य पंक्तियाँ केवल अवधि बाँटती हैं। ब्याज छह दशमलव तक दिखाया गया है।",
+  );
+  const head = table.createTHead().insertRow();
+  for (const label of t(
+    [
+      "Period (inclusive)",
+      "Days",
+      "Principal",
+      "Rested interest",
+      "Bank rate",
+      "Source",
+      "Interest",
+      "Period end",
+    ],
+    ["अवधि (दोनों दिन सहित)", "दिन", "मूलधन", "पहले जुड़ा ब्याज", "बैंक दर", "स्रोत", "ब्याज", "अवधि का अंत"],
+  )) {
+    const th = node("th", label);
+    th.scope = "col";
+    head.append(th);
+  }
+  const sources = {
+    configured: t("Configured", "निर्धारित"),
+    "user override": t("User rate", "आपकी दर"),
+    "dated override": t("Dated rate", "तिथि अनुसार"),
+  };
+  const body = table.createTBody();
+  const charge = new Intl.NumberFormat("en-IN", {
+    style: "currency",
+    currency: "INR",
+    minimumFractionDigits: 6,
+    maximumFractionDigits: 6,
+  });
+  rows.forEach((row, i) => {
+    const tr = body.insertRow();
+    const last = i === rows.length - 1;
+    tr.className = row.monthly_rest ? "rest" : last ? "partial" : "split";
+    const event = row.monthly_rest
+      ? t("Monthly rest", "मासिक चक्र पूरा")
+      : last
+        ? t("Partial month", "अधूरा माह")
+        : t("Mid-month split", "बीच का बदलाव");
+    for (const value of [
+      row.start + " – " + row.end,
+      row.days + " / " + row.month_days,
+      money(row.principal),
+      money(row.rested_interest),
+      row.bank_rate_percent + "%",
+      sources[row.source] || row.source,
+      charge.format(row.interest),
+    ])
+      tr.insertCell().textContent = value;
+    tr.insertCell().append(node("span", event, "tag"));
+  });
+  scroll.append(table);
+  return scroll;
 }
 function audit() {
   const b = state.breakdown;
   if (!b) return;
   const math = $("math");
   math.replaceChildren(
-    node("h3", t("`15 · Payment deadline", "धारा 15 · भुगतान की तिथि") + " · " + b.payment_deadline),
-    node("p", b.rule_applied),
-    node("h3", t("`16 · Monthly rests", "धारा 16 · मासिक चक्रवृद्धि") + " · " + b.as_of),
     node(
-      "p",
-      t(
-        "Segment interest = (outstanding + rested interest) × 3 × bank rate (%) / 1200 × days / month days. Rounded only at the end. Verify historical RBI rates.",
-        "खंड ब्याज = (शेष मूलधन + पिछला चक्रवृद्धि ब्याज) × 3 × बैंक दर (%) / 1200 × दिन / महीने के दिन। ऐतिहासिक दरें जाँचें।",
-      ),
+      "h3",
+      t("Section 15 · Payment deadline", "धारा 15 · भुगतान की अंतिम तिथि") + " · " + b.payment_deadline,
     ),
+    node("p", deadlineBasis()),
+    node("h3", t("Section 16 · Interest through ", "धारा 16 · ब्याज की गणना — ") + b.as_of),
     node(
       "p",
-      t("Configured rate ", "निर्धारित दर ") +
-        b.configured_bank_rate_percent +
-        "% · " +
-        t("Initial override ", "नई दर ") +
-        (b.bank_rate_override ? b.bank_rate_override + "%" : "—") +
-        " · " +
-        t("Undisputed principal ", "अविवादित मूलधन ") +
+      t("Gross ", "कुल ") +
+        money(b.invoice_amount) +
+        t(" − payments ", " − भुगतान ") +
+        money(b.payments_total) +
+        t(" − credits ", " − क्रेडिट ") +
+        money(b.credits_total) +
+        t(" − disputed ", " − विवादित ") +
+        money(b.disputed_amount) +
+        t(" = undisputed principal ", " = अविवादित मूलधन ") +
         money(b.principal),
     ),
-  );
-  for (const p of b.payments) math.append(node("p", `${p.date} · ${p.kind} − ${money(p.amount)}`));
-  for (const r of b.rate_periods) math.append(node("p", `${r.effective_from} · ${r.bank_rate_percent}%`));
-  if (b.ledger.length) {
-    const scroll = node("div", "", "scroll");
-    scroll.tabIndex = 0;
-    const table = document.createElement("table");
-    const head = table.createTHead().insertRow();
-    for (const label of t(
-      ["From – to", "Days / month", "Principal", "Rested", "Bank rate", "Source", "Interest ₹", "Rest"],
-      ["अवधि", "दिन / माह", "मूलधन", "जुड़ा ब्याज", "बैंक दर", "स्रोत", "ब्याज ₹", "चक्र"],
-    ))
-      head.append(node("th", label));
-    const body = table.createTBody();
-    for (const row of b.ledger) {
-      const line = body.insertRow();
-      for (const value of [
-        row.start + " – " + row.end,
-        row.days + " / " + row.month_days,
-        money(row.principal),
-        money(row.rested_interest),
-        row.bank_rate_percent + "%",
-        row.source,
-        row.interest.toFixed(6),
-        row.monthly_rest ? "✓" : "—",
-      ])
-        line.insertCell().textContent = value;
-    }
-    scroll.append(table);
-    math.append(scroll);
-  }
-  math.append(
-    node("h3", t("`18 · Conciliation", "धारा 18 · सुलह")),
+    node("p", rateBasis()),
     node(
       "p",
       t(
-        "An eligible party may refer the dispute to the MSEFC for conciliation. Failed conciliation may lead to arbitration. A draft files nothing and is never an award.",
-        "पात्र पक्ष सुलह के लिए विवाद परिषद को भेज सकता है। सुलह विफल होने पर मध्यस्थता हो सकती है। मसौदा आवेदन या निर्णय नहीं है।",
+        "Each segment earns (principal + previously rested interest) × 3 × bank rate (%) ÷ 1,200 × days ÷ days in the monthly period. Payments and credits apply at the start of the day. Disputed principal is excluded throughout. Interest stops when principal clears. The final sum is rounded once to paise.",
+        "हर अवधि का ब्याज = (बकाया मूलधन + पिछले चक्र का जुड़ा ब्याज) × 3 × बैंक दर (%) ÷ 1,200 × बीते दिन ÷ मासिक चक्र के कुल दिन। भुगतान और क्रेडिट दिन की शुरुआत में घटते हैं। विवादित मूलधन पूरी अवधि में बाहर रहता है। मूलधन चुकते ही ब्याज रुक जाता है। कुल ब्याज अंत में निकटतम पैसे तक पूर्णांकित होता है।",
+      ),
+    ),
+  );
+  for (const p of b.payments)
+    math.append(
+      node(
+        "p",
+        p.date +
+          " · " +
+          (p.kind === "payment" ? t("Payment", "भुगतान") : t("Credit note", "क्रेडिट नोट")) +
+          " − " +
+          money(p.amount),
+      ),
+    );
+  for (const r of b.rate_periods)
+    math.append(
+      node("p", r.effective_from + " · " + t("Bank rate ", "बैंक दर ") + r.bank_rate_percent + "%"),
+    );
+  if (b.ledger.length) math.append(ledger(b.ledger));
+  else
+    math.append(
+      node(
+        "p",
+        t(
+          "The deadline has not passed. No overdue interest has accrued.",
+          "भुगतान की अंतिम तिथि अभी नहीं बीती है। विलंब का ब्याज शून्य है।",
+        ),
+      ),
+    );
+  math.append(
+    node(
+      "p",
+      t("Estimated interest ", "अनुमानित ब्याज ") +
+        money(b.accrued_interest) +
+        t(" · Before concessions ", " · किसी छूट से पहले कुल ") +
+        money(b.total_payable),
+      "audit-total",
+    ),
+    node("h3", t("Section 18 · Conciliation", "धारा 18 · सुलह")),
+    node(
+      "p",
+      t(
+        "An eligible dispute may be referred to the MSEFC for conciliation. If conciliation fails, arbitration may follow. This draft does not file a reference or constitute an award.",
+        "पात्र विवाद को सुलह के लिए सूक्ष्म और लघु उद्यम सुविधा परिषद के पास भेजा जा सकता है। सुलह विफल होने पर पंचाट की कार्यवाही हो सकती है। इस मसौदे से कोई आवेदन दायर नहीं होता और यह परिषद का निर्णय नहीं है।",
       ),
     ),
   );
@@ -319,8 +481,40 @@ function badges() {
   }
 }
 function roleGate() {
-  const valid = field("seller").value.trim() && field("buyer").value.trim() && $("confirm").checked;
-  $("analyze-btn").disabled = !valid;
+  const name = (key) => field(key).value.trim().toLowerCase().replace(/\s+/g, " ");
+  const seller = name("seller"),
+    buyer = name("buyer");
+  let reason = "",
+    target;
+  if (!seller || !buyer) {
+    reason = t("Enter both the supplier and buyer names.", "आपूर्तिकर्ता और खरीदार, दोनों के नाम भरें।");
+    target = field(seller ? "buyer" : "seller");
+  } else if (seller === buyer) {
+    reason = t("The supplier and buyer must be different.", "आपूर्तिकर्ता और खरीदार अलग-अलग होने चाहिए।");
+    target = field("buyer");
+  } else if (!$("confirm").checked) {
+    reason = t(
+      "Confirm both roles above to compare offers.",
+      "विकल्प देखने के लिए ऊपर दोनों पक्षों की पुष्टि करें।",
+    );
+    target = $("confirm");
+  } else if (!field("invoice_date").value && !field("acceptance_date").value) {
+    reason = t("Enter an acceptance date or invoice date.", "स्वीकृति की तिथि या चालान की तिथि भरें।");
+    target = field("acceptance_date");
+  }
+  $("analyze-btn").disabled = !!reason;
+  const hint = $("compare-hint");
+  hint.hidden = !reason;
+  hint.textContent = reason;
+  if (target) {
+    const link = node("button", t("Review ↑", "जाँचें ↑"), "link");
+    link.type = "button";
+    link.onclick = () => {
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: "center" });
+    };
+    hint.append(" ", link);
+  }
 }
 function discardNotice() {
   state.notice = null;
@@ -330,12 +524,16 @@ function discardNotice() {
 function dirty(e) {
   if (["review-seller", "review-buyer", "swap"].includes(e?.target?.id)) $("confirm").checked = false;
   if (e?.target === field("amount")) state.manualAmount = true;
-  state.breakdown = state.analysis = state.selected = null;
+  // Confirmation and private notes do not change the estimated amount.
+  if (e?.target?.tagName === "TEXTAREA") return;
+  if (e?.target !== $("confirm") && e?.target !== $("installments")) state.breakdown = null;
+  state.analysis = state.selected = null;
   nav[1].disabled = true;
   $("notice-btn").disabled = true;
   discardNotice();
   summary();
   roleGate();
+  assumptions();
   readiness();
   badges();
 }
@@ -420,7 +618,7 @@ function extractedSource() {
   $("source").textContent =
     `${originalFile} · ${state.invoice.extraction_method.toUpperCase()} · ${state.invoice.amount_source}`;
 }
-async function read(file) {
+async function read(file, sample = false) {
   if (!file || !file.name.toLowerCase().endsWith(".pdf") || file.size > 5242880 || !file.size)
     throw new Error(t("Choose a non-empty PDF up to 5 MiB.", "5 MiB तक की PDF चुनें।"));
   const form = new FormData();
@@ -433,7 +631,10 @@ async function read(file) {
     )
   )
     return;
+  if (state.invoice) all("aside input").forEach((el) => (el.checked = false));
+  if (sample) $("invoice-file").value = "";
   originalFile = file.name;
+  $("sample-note").hidden = !sample;
   $("upload").classList.add("loaded");
   $("review-form").reset();
   $("notice-format").value = "markdown";
@@ -442,7 +643,6 @@ async function read(file) {
   all("#review-form details").forEach((el) => (el.open = false));
   $("payments").replaceChildren();
   $("rate_periods").replaceChildren();
-  all("aside input").forEach((el) => (el.checked = false));
   state.invoice = result.extracted_data;
   state.invoice.raw_text_preview = "";
   state.manualAmount = false;
@@ -452,12 +652,14 @@ async function read(file) {
   $("notes").replaceChildren(...state.invoice.extraction_notes.map((note) => node("p", note)));
   dirty();
   state.breakdown = result.interest_breakdown;
+  state.configuredRate = state.breakdown?.configured_bank_rate_percent;
+  assumptions();
   fileLabel();
   extractedSource();
   summary();
   audit();
   $("audit").open = false;
-  $("review-form").scrollIntoView({ block: "start" });
+  $("step1").scrollIntoView({ block: "start" });
 }
 $("choose").onclick = () => $("invoice-file").click();
 $("invoice-file").onchange = fileLabel;
@@ -483,8 +685,7 @@ $("sample").onclick = () =>
   run(async () => {
     const blob = await api("/sample-invoice.pdf");
     const sample = new File([blob], "sample-invoice.pdf", { type: "application/pdf" });
-    $("invoice-file").value = "";
-    await read(sample);
+    await read(sample, true);
   });
 async function review() {
   const invoice = edited();
@@ -497,6 +698,8 @@ async function review() {
   }
   state.invoice = invoice;
   state.breakdown = b;
+  state.configuredRate = b.configured_bank_rate_percent;
+  assumptions();
   state.checks = b.identifier_checks;
   badges();
   summary();
@@ -598,6 +801,7 @@ function selection() {
     el.lastChild.textContent = chosen ? t("✓ Selected", "✓ चयनित") : t("Select option →", "विकल्प चुनें →");
   }
   $("notice-btn").disabled = !state.selected;
+  $("draft-hint").hidden = !!state.selected;
   summary();
 }
 for (const key of ["recipient-role", "notice-format"]) $(key).onchange = discardNotice;
@@ -713,6 +917,8 @@ function language(lang) {
   healthLabel();
   readiness();
   if (state.invoice) {
+    roleGate();
+    assumptions();
     badges();
     summary();
     audit();
