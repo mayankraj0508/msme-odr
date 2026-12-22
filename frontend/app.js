@@ -13,7 +13,7 @@ const state = {
   analysis: null,
   selected: null,
   notice: null,
-  raw: false,
+  view: "preview",
 };
 let online = null,
   busy = false,
@@ -183,7 +183,7 @@ all(".back").forEach((button) => (button.onclick = () => step(state.step - 1)));
 function readiness() {
   const count = all("aside input:checked").length;
   $("count").textContent = count + " / 5";
-  const progress = document.querySelector("progress");
+  const progress = document.querySelector("aside progress");
   progress.value = count;
   progress.setAttribute("aria-label", t("Documents ready", "उपलब्ध दस्तावेज़"));
   if (!state.invoice) return;
@@ -518,6 +518,7 @@ function roleGate() {
 }
 function discardNotice() {
   state.notice = null;
+  state.markdown = "";
   nav[2].disabled = true;
   $("notice-body").replaceChildren();
 }
@@ -738,52 +739,97 @@ $("review-form").onsubmit = (e) => {
     step(2);
   });
 };
+function offerTiming(o) {
+  if (o.id === "fast-track-waiver")
+    return t("One payment within 15 days of agreement.", "समझौते के 15 दिन के भीतर एकमुश्त भुगतान।");
+  if (o.id === "structured-installments") {
+    if (o.installment_count === 1)
+      return t("One payment 30 days after agreement.", "समझौते के 30 दिन बाद एकमुश्त भुगतान।");
+    return t(
+      `${o.installment_count} instalments, every 30 days from day 30.`,
+      `हर 30 दिन पर कुल ${o.installment_count} किस्तें। पहली किस्त 30वें दिन।`,
+    );
+  }
+  return state.breakdown.days_overdue
+    ? t(
+        "No agreed payment date. The 90-day period concerns the Council’s decision.",
+        "भुगतान की तिथि तय नहीं है। 90 दिन की अवधि परिषद के निर्णय के लिए है।",
+      )
+    : t("The payment deadline has not passed.", "भुगतान की अंतिम तिथि अभी नहीं बीती है।");
+}
 function matrix() {
   const a = state.analysis;
   if (!a) return;
   const risk = a.risk_level;
   $("risk").className = "tag " + { low: "good", medium: "warn", high: "danger" }[risk];
-  $("risk").textContent = t(
-    "Delay band · " + risk,
-    "विलंब · " + { low: "कम", medium: "मध्यम", high: "अधिक" }[risk],
-  );
-  all(".roles").forEach(
-    (el) =>
-      (el.textContent = `✓ ${t("Roles confirmed", "पक्ष पुष्ट")} · ${t("Supplier", "आपूर्तिकर्ता")} — ${a.seller} · ${t("Buyer", "खरीदार")} — ${a.buyer}`),
-  );
+  $("risk").textContent = {
+    low: t("Within payment period", "भुगतान की अवधि बाकी है"),
+    medium: t("Overdue · 1–45 days", "विलंब · 1–45 दिन"),
+    high: t("Overdue · More than 45 days", "विलंब · 45 दिन से अधिक"),
+  }[risk];
+  for (const el of all(".roles")) {
+    el.replaceChildren(
+      node("b", t("✓ Roles confirmed", "✓ पक्षों की पुष्टि हुई"), "tag good"),
+      node("span", t("Supplier · ", "आपूर्तिकर्ता · ") + a.seller),
+      node("span", t("Buyer · ", "खरीदार · ") + a.buyer),
+    );
+  }
   $("options").replaceChildren();
-  for (const [i, o] of a.settlement_options.entries()) {
+  for (const o of a.settlement_options) {
     const card = node("button", "", "option-card step-card");
     card.dataset.optionId = o.id;
-    const label = t(
+    const title = t(
       o.title,
-      ["शीघ्र भुगतान", "किस्तों में भुगतान", state.breakdown.days_overdue ? "पूरा दावा" : "मूलधन का पूर्वावलोकन"][i],
+      {
+        "fast-track-waiver": "शीघ्र भुगतान",
+        "structured-installments": "किस्तों में भुगतान",
+        "msefc-samadhaan": state.breakdown.days_overdue ? "पूरा दावा" : "मूलधन का पूर्वावलोकन",
+      }[o.id],
     );
-    const fraction = ["½", "⅔", "100%"][i];
-    const timing = t(
-      o.schedule,
-      [
-        "समझौते के 15 दिन में एक भुगतान।",
-        o.installment_count + " किस्तें, हर 30 दिन में।",
-        state.breakdown.days_overdue
-          ? "90 दिन निर्णय के लिए हैं, भुगतान की गारंटी नहीं।"
-          : "भुगतान की तिथि अभी बाकी है।",
-      ][i],
+    const heading = node("strong", title);
+    const radio = node("span", "", "choice");
+    radio.setAttribute("aria-hidden", "true");
+    heading.append(radio);
+    card.append(heading, node("span", money(o.total_payable), "price"));
+    const details = node("span", "", "amounts");
+    const share = state.breakdown.accrued_interest
+      ? {
+          "fast-track-waiver": "½",
+          "structured-installments": "⅔",
+          "msefc-samadhaan": "100%",
+        }[o.id]
+      : "";
+    for (const [label, amount] of [
+      [t("Principal", "मूलधन"), o.principal_payable],
+      [t("Interest included", "शामिल ब्याज") + (share ? " · " + share : ""), o.interest_payable],
+      [t("Interest forgone", "ब्याज में छूट"), o.interest_forgone],
+    ]) {
+      details.append(node("span", label), node("b", money(amount)));
+    }
+    const score = node("span", "", "split-score");
+    score.append(
+      node("span", t("Interest split score", "ब्याज विभाजन स्कोर")),
+      node("b", o.fairness_score + " / 100"),
     );
-    card.append(
-      node("strong", label),
-      node("span", money(o.total_payable), "price"),
-      node("span", t("Split score ", "विभाजन स्कोर ") + o.fairness_score + " / 100", "tag"),
-      node("span", t("Principal ", "मूलधन ") + money(o.principal_payable)),
-      node("span", fraction + t(" interest included · ", " ब्याज शामिल · ") + money(o.interest_payable)),
-      node("span", t("Forgone · ", "छोड़ा गया · ") + money(o.interest_forgone)),
-      node("small", timing),
-    );
-    if (i === 1)
+    const meter = document.createElement("progress");
+    meter.max = 100;
+    meter.value = o.fairness_score;
+    meter.setAttribute("aria-hidden", "true");
+    score.append(meter);
+    card.append(details, score, node("small", offerTiming(o)));
+    if (o.id === "structured-installments" && o.installment_count > 1) {
+      // Compact runs of equal payments, keeping the server's exact paise allocations.
+      const amounts = new Map();
+      for (const paise of o.installments_paise) amounts.set(paise, (amounts.get(paise) || 0) + 1);
       card.append(
-        node("small", o.installments_paise.map((p, j) => `#${j + 1} ${money(p / 100)}`).join(" · ")),
+        node(
+          "small",
+          Array.from(amounts, ([paise, count]) => count + " × " + money(paise / 100)).join(" + "),
+          "schedule",
+        ),
       );
-    card.append(node("b", ""));
+    }
+    card.append(node("b", "", "select-label"));
     card.onclick = () => {
       if (state.selected !== o.id) discardNotice();
       state.selected = o.id;
@@ -798,7 +844,9 @@ function selection() {
     const chosen = el.dataset.optionId === state.selected;
     el.setAttribute("aria-pressed", String(chosen));
     el.classList.toggle("selected", chosen);
-    el.lastChild.textContent = chosen ? t("✓ Selected", "✓ चयनित") : t("Select option →", "विकल्प चुनें →");
+    el.querySelector(".select-label").textContent = chosen
+      ? t("✓ Selected", "✓ चयनित")
+      : t("Select option →", "विकल्प चुनें →");
   }
   $("notice-btn").disabled = !state.selected;
   $("draft-hint").hidden = !!state.selected;
@@ -819,57 +867,80 @@ $("notice-btn").onclick = () =>
       format === "markdown" ? notice : await api("/generate-notice", { ...request, format: "markdown" });
     state.notice = notice;
     state.markdown = markdown.body;
-    state.raw = false;
+    state.view = format === "markdown" ? "preview" : "original";
     renderNotice();
     step(3);
   });
-function renderNotice() {
+function renderNotice(printing = false) {
   const n = state.notice;
   if (!n) return;
-  $("notice-meta").textContent =
-    `${n.case_id} · ${n.recipient_role} · ${n.format} · ${n.selected_option_id} · ${t("Discussion draft only. No legal advice or Council award.", "केवल चर्चा का मसौदा। कानूनी सलाह या परिषद का निर्णय नहीं।")}`;
-  $("preview").setAttribute("aria-pressed", String(!state.raw));
-  $("raw").setAttribute("aria-pressed", String(state.raw));
+  const recipient = $("recipient-role").selectedOptions[0].textContent;
+  $("notice-meta").replaceChildren(
+    node("strong", "Discussion draft · सुलह का मसौदा"),
+    node(
+      "span",
+      n.case_id + " · " + t("For ", "प्राप्तकर्ता · ") + recipient + " · " + state.breakdown.as_of,
+    ),
+  );
+  $("original").hidden = n.format === "markdown";
+  $("original").textContent = n.format === "json" ? "JSON" : t("Plain text", "सादा पाठ");
+  for (const id of ["preview", "raw", "original"])
+    $(id).setAttribute("aria-pressed", String(state.view === id));
+  show("copy-feedback");
   const body = $("notice-body");
   body.replaceChildren();
-  if (state.raw || n.format !== "markdown") {
-    body.append(node("pre", state.raw ? state.markdown : n.body));
+  if (!printing && state.view !== "preview") {
+    body.append(node("pre", state.view === "raw" ? state.markdown : n.body));
     return;
   }
-  for (const line of n.body.split("\n")) {
+  // Render only the heading and list syntax emitted by our notice template.
+  // All party and invoice values stay text, including ampersands and punctuation.
+  for (const line of state.markdown.split("\n")) {
     if (!line.trim()) continue;
     const tag = line.startsWith("# ")
       ? "h1"
       : line.startsWith("## ")
         ? "h2"
-        : line.startsWith("### ")
-          ? "h3"
-          : line.startsWith("- ")
-            ? "li"
-            : "p";
-    const el = node(tag, line.replace(/^(?:#{1,3}|-) /, ""));
-    if (/^[\u0900-\u097F]/.test(line)) el.lang = "hi";
+        : line.startsWith("- ")
+          ? "li"
+          : "p";
+    const content = line
+      .replace(/^(?:#{1,2}|-) /, "")
+      .replace(
+        /^Undisputed principal \(INR\): (\d+\.\d{2})$/,
+        (_, amount) => "Undisputed principal: " + money(Number(amount)),
+      );
+    const el = node(tag, content);
+    if (/^[\u0900-\u097F]/.test(content)) el.lang = "hi";
     if (tag === "li") {
       if (body.lastElementChild?.tagName !== "UL") body.append(document.createElement("ul"));
       body.lastElementChild.append(el);
     } else body.append(el);
   }
 }
-$("preview").onclick = () => {
-  state.raw = false;
-  renderNotice();
-};
-$("raw").onclick = () => {
-  state.raw = true;
-  renderNotice();
-};
+for (const id of ["preview", "raw", "original"])
+  $(id).onclick = () => {
+    state.view = id;
+    renderNotice();
+  };
+let feedbackTimer;
 $("copy").onclick = async () => {
+  clearTimeout(feedbackTimer);
   try {
     await navigator.clipboard.writeText(state.markdown);
-    show("status", t("Markdown copied.", "मार्कडाउन कॉपी हुआ।"));
+    show("copy-feedback", t("Markdown copied.", "मार्कडाउन कॉपी हो गया।"));
+    feedbackTimer = setTimeout(() => show("copy-feedback"), 3000);
   } catch {
-    $("raw").click();
-    error(t("Clipboard unavailable. Select the raw Markdown and copy it.", "मूल मार्कडाउन चुनकर कॉपी करें।"));
+    state.view = "raw";
+    renderNotice();
+    window.getSelection().selectAllChildren($("notice-body").firstChild);
+    show(
+      "copy-feedback",
+      t(
+        "Clipboard blocked. The Markdown is selected. Use your device’s Copy command.",
+        "क्लिपबोर्ड की अनुमति नहीं मिली। चुने हुए मार्कडाउन को अपने डिवाइस से कॉपी करें।",
+      ),
+    );
   }
 };
 function download(name, type, content) {
@@ -907,6 +978,12 @@ $("json").onclick = () => {
     ),
   );
 };
+window.addEventListener("beforeprint", () => {
+  if (state.step === 3) renderNotice(true);
+});
+window.addEventListener("afterprint", () => {
+  if (state.step === 3) renderNotice();
+});
 $("print").onclick = () => window.print();
 function language(lang) {
   document.documentElement.lang = lang;

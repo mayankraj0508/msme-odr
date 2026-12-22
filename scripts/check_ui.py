@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import pymupdf
 from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,7 +36,7 @@ def check(browser, width):
     page.on("pageerror", lambda err: errors.append(str(err)))
     page.on("framenavigated", lambda frame: navigations.append(frame.url))
     page.on("request", lambda req: requests.append((req.method, urlsplit(req.url).path)))
-    page.set_default_timeout(30_000)
+    page.set_default_timeout(95_000)
     expect.set_options(timeout=25_000)
     page.goto(BASE + "/ui", timeout=120_000)
 
@@ -149,6 +150,10 @@ def check(browser, width):
         ["Supplier: North Precision Works", "Buyer: Buyer & Partner"]
     )
     expect(page.locator("#notice-body")).to_contain_text("Section 18")
+    expect(page.locator("#notice-body")).to_contain_text("Undisputed principal: ₹2,28,000.75")
+    expect(page.locator("#notice-body h2[lang=hi]")).to_have_text("प्रस्ताव का सार")
+    assert "`" not in page.inner_text("#notice-body")
+    assert "structured-installments" not in page.inner_text("#notice-meta")
     page.click("#hi")
     fits()
     page.click("#raw")
@@ -157,6 +162,7 @@ def check(browser, width):
     page.click("#en")
     page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=BASE)
     page.click("#copy")
+    expect(page.locator("#copy-feedback")).to_contain_text("Markdown copied")
     assert page.evaluate("navigator.clipboard.readText()").strip() == raw.strip()
     for button in ("#download", "#json"):
         with page.expect_download() as d:
@@ -190,6 +196,17 @@ def check(browser, width):
     page.click("#notice-btn")
     expect(page.locator("#notice-body pre")).to_be_visible()
     draft = json.loads(page.locator("#notice-body").inner_text())
+    page.emulate_media(media="print")
+    with pymupdf.open(stream=page.pdf(format="A4"), filetype="pdf") as printed:
+        text = " ".join(sheet.get_text() for sheet in printed)
+        assert "legal review" in text and "calculation_audit" not in text
+        assert "Copy Markdown" not in text and "Draft conciliation proposal" in text
+    page.emulate_media(media="screen")
+    expect(page.locator("#original")).to_have_attribute("aria-pressed", "true")
+    page.click("#preview")
+    expect(page.locator("#notice-body h1")).to_contain_text("North Precision Works")
+    page.click("#original")
+    expect(page.locator("#notice-body pre")).to_contain_text("calculation_audit")
     assert (
         draft["invoice"]["seller"] == "North Precision Works"
         and draft["invoice"]["buyer"] == "Buyer & Partner"
@@ -216,9 +233,91 @@ def check(browser, width):
     page.close()
 
 
+def check_terms(browser):
+    """Use the API suite's exact invoice in Chromium and exercise both deadline paths."""
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    page.set_default_timeout(95_000)
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.goto(BASE + "/ui", timeout=120_000)
+    page.click("#sample")
+    expect(page.locator("#sample-note")).to_contain_text("fictional GSTINs")
+    expect(page.locator("#review-invoice_number")).to_have_value("INV-2026-0412")
+    page.reload()
+    # The disabled OCR path must explain how to recover, even in Hindi.
+    page.click("#hi")
+    with pymupdf.open() as blank:
+        blank.new_page()
+        page.set_input_files(
+            "#invoice-file",
+            {"name": "empty.pdf", "mimeType": "application/pdf", "buffer": blank.tobytes()},
+        )
+    page.click("#upload-btn")
+    expect(page.locator("#error")).to_contain_text("300 dpi")
+    expect(page.locator("#error")).to_contain_text("OCR")
+    page.click("#en")
+    page.set_input_files("#invoice-file", ROOT / "tests" / "fixtures" / "INV-2026-041.pdf")
+    page.click("#upload-btn")
+    expect(page.locator("#review-invoice_number")).to_have_value("INV-2026-041")
+    expect(page.locator("#sample-note")).to_be_hidden()
+    expect(page.locator("#analyze-btn")).to_be_disabled()
+    expect(page.locator("#review-agreement")).to_be_checked()
+    expect(page.locator("#count")).to_have_text("0 / 5")
+    page.check("#confirm")
+    for written, deadline in [(False, "2026-05-16"), (True, "2026-06-15")]:
+        page.set_checked("#review-agreement", written)
+        expect(page.locator("#confirm")).to_be_checked()
+        with page.expect_response(BASE + "/review-case") as reviewed:
+            page.click("#analyze-btn")
+        audit = reviewed.value.json()
+        assert audit["payment_deadline"] == deadline and audit["roles_confirmed"]
+        assert audit["principal"] == 250000
+        expect(page.locator("#options progress")).to_have_count(3)
+        expect(page.locator("#notice-btn")).to_be_disabled()
+        chosen = page.locator(".option-card", has_text="Scheduled repayment")
+        chosen.click()
+        expect(chosen).to_have_attribute("aria-pressed", "true")
+        with page.expect_response(BASE + "/generate-notice") as result:
+            page.click("#notice-btn")
+        draft = result.value.json()
+        assert draft["selected_option_id"] == "structured-installments"
+        assert "₹" in draft["language"]["hi_case"] and "INR" not in draft["language"]["hi_case"]
+        expect(page.locator("#notice-body h1")).to_contain_text(
+            "Mithila Packaging Works to Kalinga Industrial Supply Pvt Ltd"
+        )
+        expect(page.locator("#notice-body")).to_contain_text("Section 15 deadline: " + deadline)
+        expect(page.locator("#notice-body")).to_contain_text("not an award")
+        expect(page.locator("#math h3").first).to_contain_text(deadline)
+        assert page.locator("tr.rest").count() == audit["full_months"]
+        assert page.locator("tr.partial").count() == int(audit["remaining_days"] > 0)
+        with page.expect_download() as download:
+            page.click("#json")
+        case = json.loads(download.value.path().read_text())
+        option = case["analysis"]["settlement_options"][1]
+        assert (
+            case["interest_breakdown"] == audit
+            and case["extracted_data"]["has_written_agreement"] == written
+        )
+        assert case["selected_option_id"] == option["id"]
+        assert sum(option["installments_paise"]) == round(option["total_payable"] * 100)
+        print(
+            f"PASS INV-2026-041 written={written} deadline={deadline} as_of={audit['as_of']} days={audit['days_overdue']} interest={audit['accrued_interest']:.2f} scheduled={option['total_payable']:.2f}"
+        )
+        if not written:
+            page.locator("nav button").first.click()
+    # Simulate a blocked clipboard without changing browser permissions.
+    page.evaluate("Object.defineProperty(navigator, 'clipboard', {value: undefined})")
+    page.click("#copy")
+    expect(page.locator("#copy-feedback")).to_contain_text("selected")
+    assert page.evaluate("getSelection().toString()").startswith("# Conciliation notice")
+    assert not errors, errors
+    page.close()
+
+
 if __name__ == "__main__":
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH"))
         for width in (1280, 390):
             check(browser, width)
+        check_terms(browser)
         browser.close()

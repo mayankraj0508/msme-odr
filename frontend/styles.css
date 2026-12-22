@@ -195,7 +195,6 @@ footer,
 }
 .brand small,
 .tag,
-.roles,
 #review-form small {
   display: inline-block;
   border-radius: 6px;
@@ -467,7 +466,6 @@ progress::-webkit-progress-value {
   background: var(--green);
 }
 #count,
-.roles,
 .good,
 #review-form .good {
   background: var(--mint);
@@ -645,39 +643,106 @@ details[open] summary {
   gap: 18px;
   margin-top: 18px;
 }
+.roles {
+  display: flex;
+  align-items: center;
+  gap: 6px 16px;
+  flex-wrap: wrap;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
 .option-card {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  justify-content: start;
-  gap: 16px;
+  justify-content: flex-start;
+  gap: 12px;
+  padding: 23px;
+  border-top: 3px solid #b6cfc1;
   color: var(--ink);
   text-align: left;
   font-weight: 400;
   overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.option-card strong,
+.split-score {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
 }
 .option-card strong {
-  font-size: 1.15rem;
+  font-size: 1.12rem;
+  line-height: 1.35;
+}
+.choice {
+  width: 19px;
+  height: 19px;
+  flex-shrink: 0;
+  border: 1.5px solid #859c94;
+  border-radius: 50%;
+  background: var(--white);
+}
+.option-card.selected .choice {
+  border-color: var(--green);
+  background: var(--green);
+  box-shadow: inset 0 0 0 3px white;
 }
 .option-card .price {
-  font:
-    600 1.75rem/1.1 Hindi,
-    Arial,
-    sans-serif;
-  letter-spacing: -0.04em;
+  font-size: clamp(1.56rem, 2.1vw, 1.91rem);
+  line-height: 1.1;
+  font-weight: 700;
+  letter-spacing: -0.035em;
   color: var(--green);
 }
-.option-card .tag {
-  align-self: flex-start;
+.amounts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px;
+  border-block: 1px solid var(--edge);
+  padding: 13px 0;
+  color: var(--muted);
 }
-.option-card b:last-child {
+.amounts b {
+  color: var(--ink);
+  text-align: right;
+  font-weight: 600;
+}
+.split-score {
+  font-size: 0.86rem;
+  flex-wrap: wrap;
+  color: var(--green);
+}
+.split-score progress {
+  margin: 0;
+  background: #dfe7df;
+  height: 6px;
+  flex-basis: 100%;
+}
+.split-score progress::-webkit-progress-value {
+  border-radius: 10px;
+}
+.option-card .schedule {
+  margin-top: -6px;
+  color: var(--ink);
+  font-weight: 600;
+}
+.option-card .select-label {
   margin-top: auto;
+  padding-top: 4px;
   color: var(--green);
 }
-.option-card.selected {
-  background: #edf7ef;
+.option-card:hover:enabled {
+  background: #f5faf5;
+}
+.option-card.selected,
+.option-card.selected:hover:enabled {
+  background: #eef8f0;
   border-color: var(--green);
-  box-shadow: inset 0 0 0 1px var(--green);
+  box-shadow:
+    inset 0 0 0 1px var(--green),
+    0 6px 16px #11372813;
 }
 .tools {
   margin: 20px 0;
@@ -766,24 +831,110 @@ td:nth-child(7) {
 }
 #notice-sheet {
   margin-top: 18px;
-  padding-top: 6px;
+  padding: 0;
+  overflow: hidden;
+}
+#notice-sheet .tools {
+  padding: 14px 20px;
+  margin: 0;
+  border-bottom: 1px solid var(--edge);
+  background: #f3f5ef;
+}
+#notice-sheet .tools .actions {
+  gap: 7px;
+}
+#notice-sheet .tools button {
+  padding: 8px 12px;
+}
+#notice-sheet .seg {
+  background: #e5ebe4;
+}
+#notice-sheet .seg button {
+  padding: 6px 10px;
+}
+#notice-sheet #print {
+  background: var(--green);
+  color: white;
+}
+#copy-feedback {
+  text-align: center;
+  padding: 7px;
+  background: var(--mint);
+  color: var(--green);
+}
+#notice-meta,
+article {
+  max-width: 800px;
+  width: 90%;
+  overflow-wrap: anywhere;
+  margin: 26px auto;
 }
 #notice-meta {
-  border-bottom: 1px solid var(--edge);
-  padding-bottom: 18px;
+  display: flex;
+  gap: 5px 14px;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  border-bottom: 2px solid var(--green);
+  padding-bottom: 10px;
+  font-size: 0.9rem;
+}
+#notice-meta strong {
+  color: var(--green);
 }
 article {
-  max-width: 780px;
-  margin: 24px auto;
-  overflow-wrap: anywhere;
   font:
-    17px/1.6 Hindi,
+    17px/1.56 Hindi,
     Georgia,
     serif;
+  font-variant-numeric: tabular-nums;
+  margin-bottom: 44px;
 }
 article h1 {
-  font-size: 32px;
+  font-size: clamp(26px, 2.6vw, 33px);
   letter-spacing: -0.02em;
+  line-height: 1.18;
+}
+article h1 + p {
+  color: #854b0a;
+  font:
+    600 0.9rem/1.5 Arial,
+    sans-serif;
+}
+article h2:first-of-type {
+  border-top: 1px solid var(--edge);
+  padding-top: 16px;
+  font-size: 1.5rem;
+}
+article :lang(hi) {
+  background: #f1f6ef;
+  border-left: 3px solid var(--green);
+  padding: 3px 18px;
+  margin: 0;
+}
+article h2:lang(hi) {
+  margin-top: 18px;
+  padding-top: 14px;
+}
+article p:lang(hi) + p:lang(hi) {
+  font-size: 0.9em;
+  color: var(--muted);
+  padding-bottom: 14px;
+}
+article ul {
+  padding-left: 1.25em;
+}
+article li::marker {
+  color: var(--green);
+}
+article h2 {
+  color: var(--green);
+}
+article h2:last-of-type ~ p {
+  font:
+    0.93rem/1.55 Hindi,
+    Arial,
+    sans-serif;
+  color: var(--muted);
 }
 article p,
 article li {
@@ -948,7 +1099,37 @@ pre {
     gap: 6px;
   }
   #notice-sheet .tools {
-    margin-top: 10px;
+    padding: 12px 10px;
+    justify-content: center;
+  }
+  #notice-sheet .tools .actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    width: 100%;
+  }
+  #notice-sheet .seg button {
+    font-size: 0.8rem;
+  }
+  article {
+    font-size: 16px;
+  }
+  #notice-meta,
+  article {
+    margin-block: 18px;
+  }
+  .option-card .price {
+    font-size: 1.7rem;
+  }
+  #step2 .tools .actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    width: 100%;
+  }
+  #step2 .tools select {
+    width: 100%;
+  }
+  #notice-btn {
+    grid-column: 1/-1;
   }
   input,
   button,
@@ -978,6 +1159,10 @@ pre {
     padding: 13px;
   }
 }
+@page {
+  size: A4;
+  margin: 12mm 15mm;
+}
 @media print {
   :root {
     background: white;
@@ -1005,13 +1190,55 @@ pre {
     margin: 0;
     padding: 0;
   }
+  #copy-feedback {
+    display: none;
+  }
+  #notice-meta,
+  article {
+    max-width: none;
+    width: 100%;
+    margin: 0 auto 10pt;
+  }
   article,
   pre {
-    font-size: 11pt;
+    font-size: 10pt;
+    line-height: 1.24;
+  }
+  article p,
+  article ul {
+    margin: 4pt 0;
+    orphans: 3;
+    widows: 3;
+  }
+  article h2,
+  article h2:first-of-type {
+    font-size: 12pt;
+    margin-top: 8pt;
+    padding-top: 0;
+  }
+  article h2:last-of-type ~ p {
+    font-size: 9pt;
+    line-height: 1.26;
+    break-inside: avoid;
+  }
+  article li,
+  article :lang(hi) {
+    break-inside: avoid;
+  }
+  article h2:first-of-type {
+    padding-top: 6pt;
+  }
+  article :lang(hi) {
+    padding-block: 2pt;
+  }
+  article h2:lang(hi) + p {
+    break-after: avoid;
   }
   article h1 {
-    font-size: 18pt;
+    font-size: 16pt;
+    margin: 0;
   }
+  article h1,
   article h2 {
     break-after: avoid;
   }
