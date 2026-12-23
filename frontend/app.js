@@ -766,6 +766,308 @@ function roleGate() {
     hint.append(" ", link);
   }
 }
+// Supporting records never write to Step 1, the offer matrix or the notice text.
+const recordLabels = {
+  po: ["Purchase order", "खरीद आदेश"],
+  challan: ["Delivery challan", "डिलीवरी चालान"],
+  entry: ["Ledger entry", "भुगतान रिकॉर्ड"],
+  reference: ["Record reference", "रिकॉर्ड संख्या"],
+  invoice_number: ["Linked invoice number", "चालान संख्या"],
+  po_reference: ["Linked PO", "खरीद आदेश संख्या"],
+  date: ["Record date", "रिकॉर्ड की तारीख"],
+  amount: ["Amount (₹)", "राशि (₹)"],
+  quantity: ["Quantity", "मात्रा"],
+  seller_gstin: ["Supplier GSTIN", "आपूर्तिकर्ता GSTIN"],
+  buyer_gstin: ["Buyer GSTIN", "खरीदार GSTIN"],
+  uncertain: ["Uncertain transcription", "विवरण की दोबारा जाँच करें"],
+  kind: ["Entry type", "प्रविष्टि"],
+  payment: ["Payment", "भुगतान"],
+  credit: ["Credit", "क्रेडिट"],
+};
+function recordText(key) {
+  const [en, hi] = recordLabels[key];
+  const text = node("span", t(en, hi));
+  text.dataset.hi = hi;
+  text.dataset.en = en;
+  return text;
+}
+function syncRecordButtons() {
+  $("add-po").disabled = !!document.querySelector('#record-list [data-record="po"]');
+  $("add-challan").disabled = all('#record-list [data-record="challan"]').length >= 48;
+  $("add-entry").disabled = all('#record-list [data-record="entry"]').length >= 48;
+  $("empty-ledger").disabled = !!document.querySelector('#record-list [data-record="entry"]');
+  if ($("empty-ledger").disabled) $("empty-ledger").checked = false;
+}
+function addRecord(type, values = {}) {
+  const card = node("fieldset", "");
+  card.dataset.record = type;
+  const title = node("legend", "");
+  title.append(recordText(type));
+  card.append(title);
+  const grid = node("div", "", "fields");
+  const names = ["reference", "date", "amount"];
+  if (type !== "po") names.push("invoice_number");
+  if (type === "challan") names.push("po_reference");
+  if (type === "entry") names.push("kind");
+  else names.push("quantity", "seller_gstin", "buyer_gstin");
+  for (const name of [...names, "uncertain"]) {
+    const label = node("label", "");
+    const input = node(name === "kind" ? "select" : "input", "");
+    input.name = name;
+    if (name === "kind") {
+      for (const kind of ["payment", "credit"]) {
+        const [en, hi] = recordLabels[kind];
+        const option = new Option(t(en, hi), kind);
+        option.dataset.en = en;
+        option.dataset.hi = hi;
+        input.add(option);
+      }
+      input.value = values.type || "payment";
+    } else {
+      input.type =
+        { date: "date", quantity: "number", amount: "number", uncertain: "checkbox" }[name] || "text";
+      if (input.type === "number") input.min = input.step = name === "quantity" ? "0.001" : "0.01";
+      if (input.type === "text") input.maxLength = name.endsWith("_gstin") ? 40 : 200;
+      if (name !== "uncertain") input.value = values[name] ?? "";
+    }
+    if (name === "uncertain") {
+      label.className = "consent";
+      label.append(input, recordText(name));
+    } else label.append(recordText(name), input);
+    grid.append(label);
+  }
+  const remove = node("button", t("Remove record", "रिकॉर्ड हटाएँ"), "link");
+  remove.dataset.en = "Remove record";
+  remove.dataset.hi = "रिकॉर्ड हटाएँ";
+  remove.type = "button";
+  remove.onclick = () => {
+    card.remove();
+    recordsEdited();
+  };
+  card.append(grid, remove);
+  $("record-list").append(card);
+  return card;
+}
+function recordsEdited() {
+  state.recordCheck = null;
+  state.recordsEdited = true;
+  syncRecordButtons();
+  discardNotice();
+  showRecords();
+}
+function resetRecords() {
+  $("records-form").reset();
+  $("record-list").replaceChildren();
+  state.recordCheck = null;
+  state.recordsEdited = false;
+  $("reconcile").open = false;
+  syncRecordButtons();
+  showRecords();
+}
+function supportingDocuments() {
+  const docs = {
+    invoice_number: state.invoice.invoice_number || null,
+    invoice_quantity: $("invoice-qty").value || null,
+    invoice_po_reference: $("invoice-po").value.trim() || null,
+    challans: [],
+    payment_ledger: $("empty-ledger").checked ? [] : null,
+  };
+  for (const card of all("#record-list fieldset")) {
+    const data = {};
+    for (const el of card.elements) {
+      if (!el.name) continue;
+      data[el.name] = el.type === "checkbox" ? el.checked : el.value.trim() || null;
+    }
+    if (card.dataset.record === "po") docs.purchase_order = data;
+    else if (card.dataset.record === "challan") docs.challans.push(data);
+    else (docs.payment_ledger ??= []).push(data);
+  }
+  return docs;
+}
+function matchLabel(r) {
+  const status =
+    r.status === "consistent"
+      ? t("Records agree", "रिकॉर्ड मेल खाते हैं")
+      : r.status === "review"
+        ? t("Review discrepancies", "अंतर की जाँच करें")
+        : t("Incomplete records", "अधूरे रिकॉर्ड");
+  return (
+    status +
+    " · " +
+    r.findings.length +
+    t(" flags", " संकेत") +
+    " · " +
+    r.missing_evidence.length +
+    t(" missing", " अधूरे विवरण")
+  );
+}
+function evidencePath(path) {
+  const names = {
+    ...recordLabels,
+    invoice: ["Invoice", "चालान"],
+    purchase_order: recordLabels.po,
+    invoice_date: ["Invoice date", "चालान की तारीख"],
+    challans: ["All challans", "सभी डिलीवरी चालान"],
+    delivery_challan: recordLabels.challan,
+    payment_ledger: ["Payment ledger", "भुगतान बही"],
+    payment_total: ["Payments", "भुगतान"],
+    credit_total: ["Credits", "क्रेडिट"],
+    original_gross_amount: ["Original gross amount", "कर सहित मूल राशि"],
+    remaining_amounts: ["Remaining amounts", "बाकी राशियाँ"],
+    confirm_complete_set: ["Confirm all entries", "सभी प्रविष्टियाँ जाँचें"],
+  };
+  return path
+    .split(".")
+    .map((part) => {
+      const key = part.split("[")[0];
+      return names[key] ? t(...names[key]) + part.slice(key.length) : part;
+    })
+    .join(" · ");
+}
+function findingPrompt(item) {
+  const hi = {
+    uncertain_input: "इस रिकॉर्ड का मूल दस्तावेज़ से मिलान करें।",
+    duplicate_reference: "यही संख्या दूसरे रिकॉर्ड में भी है। दोहरी प्रविष्टि या अलग क्रमांक की जाँच करें।",
+    future_date: "गणना की तारीख के बाद की प्रविष्टि जाँचें।",
+    invoice_reference: "क्या यह रिकॉर्ड इसी चालान का है?",
+    gstin_mismatch: "आपूर्तिकर्ता और खरीदार के GSTIN अलग-अलग जाँचें।",
+    invalid_gstin: "मुद्रित GSTIN जाँचें। ऑनलाइन सत्यापन नहीं हुआ है।",
+    same_gstin: "दोनों पक्षों के GSTIN एक जैसे हैं। भूमिकाएँ जाँचें।",
+    po_reference: "खरीद आदेश की संख्या जाँचें।",
+    po_after_invoice: "खरीद आदेश और चालान की तारीखें जाँचें।",
+    delivery_before_order: "डिलीवरी की तारीख खरीद आदेश से पहले की है।",
+    delivery_after_acceptance: "डिलीवरी और स्वीकृति की तारीखें जाँचें।",
+    quantity_mismatch: "इकाई, मात्रा और आंशिक डिलीवरी का मिलान करें।",
+    amount_mismatch: item.field.startsWith("payment_ledger")
+      ? "भुगतान और क्रेडिट का चरण 1 से मिलान करें।"
+      : "कर सहित कुल राशि का मिलान करें।",
+    posting_mismatch: "राशि, तारीख और भुगतान या क्रेडिट का प्रकार जाँचें।",
+    possible_advance: "जाँचें कि क्या यह अग्रिम भुगतान था।",
+  };
+  return t(item.prompt, hi[item.code] || item.prompt);
+}
+
+function showRecords() {
+  const report = state.recordCheck?.report;
+  const root = $("match-results");
+  root.replaceChildren();
+  $("record-case").textContent = t("Invoice ", "चालान ") + (state.invoice?.invoice_number || "—");
+  if (!report) {
+    if (state.recordsEdited)
+      root.append(
+        node(
+          "p",
+          t(
+            "Compare again before exporting these checks.",
+            "इन रिकॉर्ड को निर्यात करने से पहले फिर मिलान करें।",
+          ),
+        ),
+      );
+    return;
+  }
+  root.append(
+    node("strong", matchLabel(report), "tag " + (report.status === "consistent" ? "good" : "warn")),
+    node(
+      "small",
+      t("Consistency confidence", "मिलान का भरोसा") +
+        " · " +
+        t(report.confidence, { high: "अधिक", medium: "मध्यम", low: "कम" }[report.confidence]) +
+        t(
+          " · Review only. Both JSON exports include the results.",
+          " · केवल जाँच के लिए। दोनों JSON फ़ाइलों में परिणाम शामिल हैं।",
+        ),
+    ),
+  );
+  for (const item of report.findings) {
+    const row = node("div", "", "finding");
+    row.append(
+      node("strong", evidencePath(item.field)),
+      node("p", findingPrompt(item)),
+      node(
+        "small",
+        t("Expected ", "अपेक्षित ") + item.expected + t(" · Found ", " · मिला ") + item.observed,
+      ),
+    );
+    root.append(row);
+  }
+  if (report.missing_evidence.length) {
+    root.append(node("h3", t("Records to supply or confirm", "ये दस्तावेज़ दें या जाँचें")));
+    const list = node("ul", "");
+    for (const key of report.missing_evidence)
+      list.append(node("li", t(report.missing_prompts?.[key] || evidencePath(key), evidencePath(key))));
+    root.append(list);
+  }
+}
+async function checkRecords() {
+  const docs = supportingDocuments();
+  const report = await api("/reconcile", { ...currentCase(), supporting_documents: docs });
+  if (report.invoice_number !== docs.invoice_number)
+    throw new Error(t("Invoice changed. Recheck the records.", "चालान बदल गया है। फिर मिलान करें।"));
+  if (JSON.stringify(state.recordCheck?.report) !== JSON.stringify(report)) discardNotice();
+  state.recordCheck = { docs, report };
+  state.recordsEdited = false;
+  showRecords();
+}
+for (const kind of ["po", "challan", "entry"])
+  $("add-" + kind).onclick = () => {
+    const card = addRecord(kind);
+    recordsEdited();
+    card.querySelector("input").focus();
+  };
+$("records-form").oninput = (e) => {
+  if (e.target.type !== "file") recordsEdited();
+};
+$("records-form").onsubmit = (e) => {
+  e.preventDefault();
+  run(async () => {
+    await checkRecords();
+    $("match-results").scrollIntoView({ block: "center" });
+  });
+};
+$("clear-records").onclick = () => {
+  if (window.confirm(t("Clear supporting records for this invoice?", "इस चालान के सहायक रिकॉर्ड हटाएँ?"))) {
+    resetRecords();
+    discardNotice();
+  }
+};
+$("csv-template").onclick = () => {
+  const header =
+    "type,reference,date,amount,quantity,invoice_number,po_reference,seller_gstin,buyer_gstin\r\n";
+  const link = node("a", "");
+  link.href = URL.createObjectURL(new Blob([header], { type: "text/csv" }));
+  link.download = "supporting-records.csv";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+};
+$("records-csv").onchange = () =>
+  run(async () => {
+    const input = $("records-csv"),
+      file = input.files[0];
+    input.value = "";
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith(".csv") || !file.size || file.size > 64000)
+      throw new Error(t("Choose a non-empty CSV up to 64 KB.", "64 KB तक की CSV चुनें।"));
+    let text;
+    try {
+      text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+    } catch {
+      throw new Error(t("Save the CSV as UTF-8 and try again.", "CSV को UTF-8 में सेव करके फिर कोशिश करें।"));
+    }
+    const records = await api("/reconcile/import", { text });
+    const type = (r) => (["payment", "credit"].includes(r.type) ? "entry" : r.type);
+    for (const key of ["po", "challan", "entry"]) {
+      const count =
+        records.filter((r) => type(r) === key).length +
+        all('#record-list [data-record="' + key + '"]').length;
+      if (count > (key === "po" ? 1 : 48))
+        throw new Error(
+          t("Remove duplicate or excess records before importing.", "अतिरिक्त रिकॉर्ड पहले हटाएँ।"),
+        );
+    }
+    for (const r of records) addRecord(type(r), r);
+    recordsEdited();
+  });
+
 function discardNotice() {
   state.notice = null;
   state.markdown = "";
@@ -780,6 +1082,11 @@ function dirty(e) {
     state.manualAmount = field("amount").valueAsNumber !== state.invoice.amount;
   // Confirmation and private notes do not change the estimated amount.
   if (e?.target?.tagName === "TEXTAREA") return;
+  if (state.recordCheck) {
+    state.recordCheck = null;
+    state.recordsEdited = true;
+    showRecords();
+  }
   if (e?.target !== $("confirm") && e?.target !== $("installments")) state.breakdown = null;
   state.analysis = state.selected = null;
   nav[1].disabled = true;
@@ -921,6 +1228,7 @@ function startCase(result, filename, sample = false) {
   state.pendingReport = null;
   $("copilot-opt").checked = false;
   resetAdvice();
+  resetRecords();
   extractionReport();
   $("field-report").open = !!state.documentReview?.review_fields.length;
   state.manualAmount = false;
@@ -998,7 +1306,12 @@ async function review() {
     nav[1].disabled = true;
     discardNotice();
   }
+  const changedNumber = (state.invoice.invoice_number || null) !== invoice.invoice_number;
   state.invoice = invoice;
+  if (changedNumber) resetRecords();
+  if (state.recordCheck && JSON.stringify(state.breakdown) !== JSON.stringify(b)) {
+    recordsEdited();
+  }
   state.breakdown = b;
   state.balanceSource = b.amount_basis === "balance";
   state.manualAmount = false;
@@ -1043,6 +1356,7 @@ $("review-form").onsubmit = (e) => {
       discardNotice();
     }
     state.analysis = analysis;
+    showRecords();
     matrix();
     step(2);
   });
@@ -1175,6 +1489,7 @@ function noticeRequest(format) {
   return {
     ...currentCase(),
     use_copilot: $("copilot-opt").checked,
+    supporting_documents: state.recordCheck?.docs,
     analysis: state.analysis,
     selected_option_id: state.selected,
     recipient_role: $("recipient-role").value,
@@ -1214,6 +1529,15 @@ function exportControls() {
 }
 $("notice-btn").onclick = () =>
   run(async () => {
+    if (state.recordsEdited) {
+      if (!$("records-form").checkValidity()) {
+        $("reconcile").open = true;
+        throw new Error(
+          t("Check the supporting record fields or clear them.", "सहायक रिकॉर्ड जाँचें या हटाएँ।"),
+        );
+      }
+      await checkRecords();
+    }
     const format = $("notice-format").value;
     const notice = await api("/generate-notice", noticeRequest(format));
     state.notice = notice;
@@ -1227,6 +1551,13 @@ $("notice-btn").onclick = () =>
 function renderNotice(printing = false) {
   const n = state.notice;
   if (!n) return;
+  show(
+    "match-summary",
+    n.reconciliation
+      ? matchLabel(n.reconciliation) +
+          t(" · Review in Step 2. No figures changed.", " · चरण 2 में जाँचें। रकम नहीं बदली है।")
+      : "",
+  );
   const v = n.verification;
   $("verification").className = "tag " + (v?.warnings.length ? "warn" : "good");
   show(
@@ -1364,6 +1695,7 @@ $("json").onclick = () => {
         recipient_role: n.recipient_role,
         language: n.language,
         verification: n.verification,
+        reconciliation: n.reconciliation,
         brief: n.brief,
         review_fields: invoice.review_fields,
         registry_verified: false,
@@ -1395,6 +1727,7 @@ function language(lang) {
   if (state.invoice) {
     extractionReport();
     advice();
+    showRecords();
     extractedSource();
     roleGate();
     assumptions();

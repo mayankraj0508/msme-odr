@@ -12,7 +12,7 @@
     <header>
       <div class="wrap bar">
         <div class="brand">
-          <img src="/ui/icon.svg" width="38" height="38" alt="" />MSME ODR <small>v0.7.0</small>
+          <img src="/ui/icon.svg" width="38" height="38" alt="" />MSME ODR <small>v0.8.0</small>
         </div>
         <div class="actions">
           <span id="health" role="status">Checking</span>
@@ -342,6 +342,42 @@
               recovery odds or legal entitlement.
             </p>
           </details>
+          <details id="reconcile" class="research">
+            <summary data-hi="चालान, खरीद आदेश, डिलीवरी और भुगतान का मिलान">Match purchase, delivery &amp; payment records</summary>
+            <p data-hi="यह जाँच वैकल्पिक है। केवल इसी चालान के रिकॉर्ड लें। एक ही इकाई और कर सहित राशि का इस्तेमाल करें। गणना नहीं बदलेगी।">Optional review for this invoice only. Use one unit of measure and gross amounts including tax. The figures in Step 1 stay unchanged.</p>
+            <form id="records-form" method="post">
+              <div class="record-header">
+                <strong id="record-case"></strong>
+                <button type="button" class="link" id="csv-template" data-hi="CSV का प्रारूप डाउनलोड करें">Download CSV template</button>
+              </div>
+              <label><span data-hi="CSV से रिकॉर्ड जोड़ें या नीचे खुद भरें">Add supporting records from CSV or enter them below</span>
+                <input type="file" id="records-csv" accept=".csv,text/csv" />
+              </label>
+              <small data-hi="UTF-8, अधिकतम 64 KB। type में po, challan, payment या credit भरें।">UTF-8, up to 64 KB. Use po, challan, payment or credit in the type column.</small>
+              <div class="fields">
+                <label><span data-hi="चालान पर खरीद आदेश संख्या">PO reference on invoice</span>
+                  <input id="invoice-po" maxlength="200" />
+                </label>
+                <label><span data-hi="चालान की मात्रा">Invoice quantity</span>
+                  <input id="invoice-qty" type="number" min="0.001" step="0.001" />
+                </label>
+              </div>
+              <div id="record-list"></div>
+              <div class="actions">
+                <button type="button" id="add-po" data-hi="+ खरीद आदेश">+ Purchase order</button>
+                <button type="button" id="add-challan" data-hi="+ डिलीवरी चालान">+ Delivery challan</button>
+                <button type="button" id="add-entry" data-hi="+ भुगतान या क्रेडिट">+ Payment or credit</button>
+              </div>
+              <label class="consent"><input type="checkbox" id="empty-ledger" />
+                <span data-hi="भुगतान रिकॉर्ड में कोई भुगतान या क्रेडिट नहीं है।">The supporting ledger confirms no payments or credits.</span>
+              </label>
+              <div class="actions">
+                <button class="primary" id="match-btn" data-hi="रिकॉर्ड मिलाएँ">Compare records</button>
+                <button type="button" class="link" id="clear-records" data-hi="सहायक रिकॉर्ड हटाएँ">Clear supporting records</button>
+              </div>
+            </form>
+            <div id="match-results" aria-live="polite"></div>
+          </details>
           <details class="research" id="sources">
             <summary data-hi="कानूनी स्रोत और खोज">Legal sources &amp; search</summary>
             <p data-hi="स्थानीय सारांश • अंक खोज से मेल दिखाते हैं। मूल स्रोत की जाँच करें।">Local summaries · Scores indicate relevance. Check the source before relying on it.</p>
@@ -444,6 +480,7 @@
             <p class="export-help" data-hi="केस JSON में चालान, गणना और सभी विकल्प हैं। नोटिस JSON में प्राप्तकर्ता के लिए तैयार मसौदा है।">
               Case JSON includes reviewed inputs, calculations and all offers. Notice JSON contains the draft for the chosen recipient.
             </p>
+            <p id="match-summary" class="sample-note" hidden></p>
             <p id="notice-meta"></p>
             <p id="verification" role="status"></p>
             <article id="notice-body" lang="en"></article>

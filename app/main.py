@@ -22,6 +22,9 @@ from app.schemas import (
     InvoiceData,
     NoticeGenerateRequest,
     NoticeGenerateResponse,
+    ReconcileRequest,
+    ReconciliationResult,
+    RecordImport,
     SearchRequest,
 )
 from app.services import gateway
@@ -30,13 +33,14 @@ from app.services.models import enabled
 from app.services.notice import build_notice
 from app.services.parser import ManualReviewRequired, ReaderBusyError, parse_invoice_pdf
 from app.services.rag import retrieve_rules, search
+from app.services.reconciliation import parse_records, reconcile
 from app.services.settlement import analyze_settlement
 from app.services.triage import classify
 from app.services.vlm_parser import inspect_document
 
 app = FastAPI(
     title="MSME Online Dispute Resolution API",
-    version="0.7.0",
+    version="0.8.0",
     description="Estimate delayed payment interest, compare offers and draft a conciliation notice.",
 )
 
@@ -236,6 +240,25 @@ def _verify_case(payload: CaseInput) -> None:
         raise HTTPException(422, str(exc)) from exc
     if expected != payload.interest_breakdown:
         raise HTTPException(422, "Invoice details changed. Review Step 1 and recalculate.")
+
+
+@app.post("/reconcile/import")
+def import_records(payload: RecordImport):
+    """Preview supporting CSV rows for manual correction. No case data is modified."""
+    try:
+        return parse_records(payload.text)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.post("/reconcile")
+def reconcile_case(payload: ReconcileRequest) -> ReconciliationResult:
+    """Check supporting records against the recomputed ledger. Never post an adjustment."""
+    _verify_case(payload)
+    try:
+        return reconcile(payload, payload.supporting_documents)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @app.post("/analyze-dispute")

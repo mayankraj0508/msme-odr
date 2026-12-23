@@ -1467,3 +1467,67 @@ pre {
     display: none !important;
   }
 }
+
+.record-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 10px 0;
+}
+#record-list fieldset {
+  margin: 18px 0;
+  padding: 6px 16px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--edge);
+  min-width: 0;
+}
+#record-list legend {
+  font-weight: 700;
+  padding: 0 7px;
+  color: var(--green);
+}
+#record-list .fields {
+  margin: 0;
+  gap: 6px 14px;
+}
+#record-list .consent {
+  align-self: end;
+  margin-bottom: 0;
+}
+#reconcile .actions {
+  flex-wrap: wrap;
+}
+#match-results,
+#match-summary,
+.record-header {
+  overflow-wrap: anywhere;
+}
+#match-results:not(:empty) {
+  margin: 18px 0 6px;
+  border-top: 1px solid var(--edge);
+  padding-top: 18px;
+}
+#match-results .tag {
+  white-space: normal;
+}
+#match-results .finding {
+  border-left: 3px solid var(--gold);
+  margin: 14px 0;
+  padding: 6px 14px;
+  background: var(--paper);
+}
+#match-results .finding p,
+#match-results .finding small {
+  margin: 4px 0;
+}
+#match-results ul {
+  padding-left: 20px;
+  color: var(--muted);
+}
+@media print {
+  #match-summary {
+    display: none !important;
+  }
+}

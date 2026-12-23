@@ -14,6 +14,7 @@ from app.schemas import (
     SettlementOption,
 )
 from app.services.copilot import compose
+from app.services.reconciliation import reconcile
 
 LANGUAGE = {
     "draft": "English draft. Legislative references are summaries, not official quotations.",
@@ -51,6 +52,11 @@ def build_notice(request: NoticeGenerateRequest) -> NoticeGenerateResponse:
         subject = f"Date review only — {case_id}"
         selection_note = "Date review only. No terms proposed."
     packet = _packet(request, selected, case_id, subject, selection_note)
+    # Recompute metadata from the submitted evidence. Never trust or send a client verdict.
+    report = None
+    if request.supporting_documents is not None:
+        report = reconcile(request, request.supporting_documents)
+        packet["reconciliation"] = report.model_dump(mode="json")
     brief, verification = compose(request, selected, _rupees)
     packet.update(brief=brief, verification=verification)
     if brief:
@@ -69,6 +75,7 @@ def build_notice(request: NoticeGenerateRequest) -> NoticeGenerateResponse:
         body=body,
         brief=brief,
         verification=verification,
+        reconciliation=report,
         markdown_body=_render_markdown(packet)
         if request.use_copilot and request.format != "markdown"
         else None,

@@ -231,6 +231,100 @@ class CaseInput(Model):
     interest_breakdown: InterestBreakdown
 
 
+# A supporting record can be incomplete. Never coerce missing evidence to zero.
+Quantity = Annotated[
+    Decimal, Field(gt=0, max_digits=15, decimal_places=3), BeforeValidator(_number)
+]
+EvidenceAmount = Annotated[
+    Decimal, Field(gt=0, max_digits=15, decimal_places=2), BeforeValidator(_number)
+]
+
+
+class SupportingRecord(Model):
+    reference: Name | None = None
+    date: CaseDate | None = None
+    amount: EvidenceAmount | None = None
+    uncertain: StrictBool = False
+
+    @field_validator("reference", "invoice_number", "po_reference", check_fields=False)
+    @classmethod
+    def strip_reference(cls, value):
+        return (value or "").strip() or None
+
+    @field_validator("date", mode="before")
+    @classmethod
+    def calendar_date(cls, value):
+        if isinstance(value, str):
+            try:
+                if date.fromisoformat(value).isoformat() != value:
+                    raise ValueError
+            except ValueError as exc:
+                raise ValueError("Enter a date as YYYY-MM-DD.") from exc
+        elif value is not None and not isinstance(value, date):
+            raise ValueError("Enter an ISO date.")
+        return value
+
+
+class PurchaseOrder(SupportingRecord):
+    quantity: Quantity | None = None
+    seller_gstin: Hint | None = None
+    buyer_gstin: Hint | None = None
+
+    @field_validator("seller_gstin", "buyer_gstin", mode="before")
+    @classmethod
+    def normalize_identifier(cls, value):
+        return value.strip().upper() if isinstance(value, str) else value
+
+
+class Challan(PurchaseOrder):
+    invoice_number: Name | None = None
+    po_reference: Name | None = None
+
+
+class LedgerEntry(SupportingRecord):
+    invoice_number: Name | None = None
+    kind: Literal["payment", "credit"] = "payment"
+
+
+class SupportingDocuments(Model):
+    # Exact binding to the reviewed case. A reference printed on a record is checked separately.
+    invoice_number: Name | None
+    invoice_quantity: Quantity | None = None
+    invoice_po_reference: Name | None = None
+    purchase_order: PurchaseOrder | None = None
+    challans: list[Challan] = Field(default_factory=list, max_length=48)
+    payment_ledger: list[LedgerEntry] | None = Field(default=None, max_length=48)
+
+
+class RecordImport(Model):
+    # Structured evidence import only. CSV cannot set primary invoice fields.
+    text: str = Field(min_length=1, max_length=64_000)
+
+
+class ReconcileRequest(CaseInput):
+    supporting_documents: SupportingDocuments
+
+
+class Finding(Model):
+    code: str
+    field: str
+    expected: str
+    observed: str
+    prompt: str
+
+
+class ReconciliationResult(Model):
+    advisory_only: Literal[True] = True
+    invoice_number: str | None
+    status: Literal["review", "incomplete", "consistent"]
+    confidence: Literal["low", "medium", "high"]
+    findings: list[Finding]
+    missing_evidence: list[str]
+    missing_prompts: dict[str, str]
+    record_counts: dict[str, int]
+    compared: list[str]
+
+
 class DisputeAnalyzeRequest(CaseInput):
     buyer_stance: str | None = Field(default=None, max_length=2000)
     seller_stance: str | None = Field(default=None, max_length=2000)
@@ -267,6 +361,7 @@ class DisputeAnalysisResponse(Model):
 
 
 class NoticeGenerateRequest(CaseInput):
+    supporting_documents: SupportingDocuments | None = None
     use_copilot: StrictBool = False
     analysis: DisputeAnalysisResponse
     selected_option_id: str | None = None
@@ -275,6 +370,7 @@ class NoticeGenerateRequest(CaseInput):
 
 
 class NoticeGenerateResponse(Model):
+    reconciliation: ReconciliationResult | None = None
     verification: dict = Field(default_factory=dict)
     brief: dict[str, str] = Field(default_factory=dict)
     markdown_body: str | None = None

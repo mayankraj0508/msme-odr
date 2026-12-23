@@ -2,7 +2,7 @@
 
 This stateless FastAPI MVP reads a single INR invoice with optional payments, credit notes and disputes, estimates delayed-payment interest for an eligible micro or small supplier, compares three proposals and drafts a Section 18 conciliation notice. It does not verify eligibility, send a notice, file a reference or issue a Council award. Seek professional review before relying on the figures or terms.
 
-**Version 0.7.0** adds bilingual source retrieval, objection classification, field evidence and a constrained notice editor. The bundled models run offline on CPU. Vision and external wording selection require explicit opt-in. GSTIN and Udyam checks remain offline, bank rates are supplied locally and Samadhaan filing is separate.
+**Version 0.8.0** adds optional cross-document reconciliation and separate held-out evaluation with failure reports. The bundled models run offline on CPU. Vision and external wording selection require explicit opt-in. GSTIN and Udyam checks remain offline, bank rates are supplied locally and Samadhaan filing is separate.
 
 ## Run locally
 
@@ -181,21 +181,71 @@ Search combines BM25-style term saturation (35%), cosine similarity in a 10-dime
 
 `POST /triage` accepts `{"kind":"challan","text":"Ordered 70 received 55","available":["purchase_order"]}`. Supported kinds are `challan`, `reply` and `objection`. Enter a redacted excerpt separately from private Step 1 notes. The service classifies it with a 2,048-feature character and word model trained on 92 authored examples. Weak scores below 0.40 fall back to rules. Quantity discrepancies and explicit negatives have separate checks. A timing request (`delay_tactic`) carries no finding of intent. The checklist subtracts documents marked as available. All six labels, including `other`, are advisory.
 
+### Step 2 · Reconcile supporting records
+
+Open **Match purchase, delivery & payment records** after comparing offers. Use one invoice and a single unit of measure. Enter the invoice quantity and printed PO reference from the original. Add the supporting records manually or import UTF-8 CSV up to 64 KB. The template uses these columns. This example is fictional.
+
+```csv
+type,reference,date,amount,quantity,invoice_number,po_reference,seller_gstin,buyer_gstin
+po,PO-7,2024-01-02,5000.00,10,,,,
+challan,DC-1,2024-01-06,3000.00,6,DEMO-5,PO-7,,
+challan,DC-2,2024-01-07,2000.00,4,DEMO-5,PO-7,,
+payment,TX-1,2024-01-20,1250.00,,DEMO-5,,,
+credit,CN-1,2024-01-24,150.00,,DEMO-5,,,
+```
+
+Use positive plain INR amounts with at most two decimal places and quantities with up to three. The `type` and `reference` columns are required. Other columns can be omitted. Keep fields that do not apply empty. Record references preserve leading zeroes. The invoice keeps its original PDF/manual input flow. The app takes structured data from supporting documents, with no automatic PO, challan or bank PDF parsing.
+
+- `POST /reconcile/import` accepts `{"text":"type,reference,amount\npayment,TX-1,1250.00"}` and returns editable records. The browser appends rows only after the whole import passes validation. It accepts at most one PO, 48 challans and 48 entries in a single case.
+- `POST /reconcile` accepts the same `extracted_data` and `interest_breakdown` as analysis, plus the `supporting_documents` object below. The server verifies the case and requires the exact same invoice number, including a null number on an unnumbered case. A different number printed on a supporting record is a discrepancy. For matching references only, spaces and case are normalised, preserving punctuation and leading zeroes.
+- `POST /generate-notice` accepts the same optional supporting object. The server recomputes the result before export. The returned metadata, Case JSON and Notice JSON include `reconciliation`. Markdown, text and the formatted notice retain the approved language and figures. Only the advisory result is exported, not the entire supporting dataset. The editor does not receive these records.
+- A missing or null payment ledger means unknown. An empty array explicitly confirms no postings. Dated payments and credits are grouped separately by kind and day, then compared to the verified entries in Step 1. No imports post adjustments. A balance-only invoice needs original gross evidence before totals can be compared.
+- Supply PO and delivery amounts on the same gross tax basis and for the exact invoiced scope. Unpriced challans can be checked on quantity alone. Totals are withheld for deliveries or postings with reused references, conflicting links or future dates. Dates suggesting an advance, PO revision or unusual acceptance sequence prompt review. No finding determines liability.
+- Confidence describes the consistency of the supplied records only. Findings, uncertain transcriptions or no comparable fields give low confidence. Missing evidence with some comparisons gives medium confidence. Complete agreement on the tested fields gives high confidence. These labels do not authenticate documents. Changing Step 1 invalidates the previous comparison. Changing invoice identity clears the supporting records on successful review.
+
+Example supporting object for a case numbered `DEMO-5` with just one delivery.
+
+```json
+{
+  "invoice_number": "DEMO-5",
+  "invoice_quantity": "10",
+  "invoice_po_reference": "PO-7",
+  "purchase_order": {"reference": "PO-7", "date": "2024-01-02", "amount": "5000.00", "quantity": "10"},
+  "challans": [{"reference": "DC-3", "date": "2024-01-07", "quantity": "10", "invoice_number": "DEMO-5", "po_reference": "PO-7"}],
+  "payment_ledger": [{"kind": "payment", "reference": "TX-1", "date": "2024-01-20", "amount": "1250.00", "invoice_number": "DEMO-5", "uncertain": true}]
+}
+```
+
+
 ### Step 3 · Verify the draft
 
 English drafts and Hindi discussion text use the same server-side dates, rounded amounts, roles and selected option. Each overdue draft includes a bilingual trade-off brief. The optional editor receives a limited ledger snapshot, role, approved text choices and legal notes. It receives no party names, invoice number, uploaded pixels or private statements. It selects an opening and the emphasis of a paired brief. The post-generation verifier checks ordered money, dates, section mentions, other numbers, ordered citation IDs and exact approved text. Any unsupported wording, malformed response or provider failure selects the local template and reports warnings under `verification`. Only trusted server strings are rendered. Verified here means consistency with the recomputed case and approved sources. It gives no assurance of legal entitlement, registry status or document authenticity.
 
-## Reproduce the development benchmark
+## Reproduce the development and held-out benchmarks
 
 ```sh
+# Original development run, JSON on stdout
 python -m evals.run --repeat 5
-# On a machine with English Tesseract installed
-python -m evals.run --ocr --repeat 5
+# Offline JSON and Markdown for both splits, including scan trials
+python -m evals.run --split all --ocr --repeat 1 --stable --output-dir /tmp/msme-odr-evals
 ```
 
-The CLI disables external calls and guards the provider transport. [Fixtures](evals/fixtures.json) include six synthetic invoice layouts, 27 legal questions with two de-identified paraphrases of publicly reported matters, and 18 synthetic excerpts. No confidential invoices were collected. The optional scan test rasterises the same invoices at 150 dpi. The runner scores exact labelled field values, first-hit retrieval, returned citations against acceptable IDs and bundled source metadata, abstention precision and recall, triage labels and bilingual numeric consistency across three proposals per invoice. Drafting uses fixed gold inputs to isolate it from extraction errors.
+Select `dev`, `heldout` or `all`. With `--output-dir` the runner writes `report.json` and `report.md`. Omit `--stable` for p95 timing. Stable output excludes latency and records the split digest and settings. Use the same dependency versions, OCR executable and English language data for comparisons. External providers are disabled and any attempt to open their transport fails the run. Neither split trains a model.
 
-The runner reports nearest-rank p95 elapsed milliseconds for each service operation. PDF creation, browser/network time and Render cold starts are excluded. Accuracy denominators count unique examples once. The offline cost metric covers external model charges only. Repetitions improve timing resolution. They add no independent evidence. These development cases informed tuning. The baselines use this release's fallback modes over the same inputs and corpus.
+- The [development set](evals/fixtures.json) retains six synthetic invoice layouts, 27 questions including two de-identified public case paraphrases, and 18 synthetic excerpts. These cases informed earlier tuning. The optional scan run also rasterises the six invoices at 150 dpi.
+- The [held-out set](evals/heldout.json) was written separately for the frozen v0.7.0 models. It includes eight document scenarios, 20 search questions and 24 classification excerpts. It exercises text corruption, conflicting totals, role traps, mixed Hindi and English, near-domain questions and genuine raster rotations at 90 and 180 degrees. Without `--ocr` the two rotated cases are explicitly skipped. With `--ocr`, failed OCR counts as missed fields. No real customer or pilot data is represented.
+- The loader rejects normalised held-out duplicates against development and training text, duplicate examples within the holdout and repeated labelled invoice identities. Keep related variants in the same split. If a case informs tuning, move it to development and replace it before claiming unseen performance.
+
+### Scoring and errors
+
+Confusion matrices use expected labels as rows. Precision is TP / (TP + FP), recall is TP / (TP + FN), and F1 is 2TP / (2TP + FP + FN). Undefined ratios are null. Macro scores average six triage labels with undefined terms counted as zero. Micro scores pool counts.
+
+- Field precision covers annotated slots. A wrong value counts as a false positive and a false negative. A missing value is a false negative. A rejected document misses every labelled field, even when it was correctly held for review. Ambiguous invoice totals are deliberately unscored for amount. Rejecting or flagging those cases is measured separately. Drafting uses labelled inputs with known amounts to isolate numeric checks from extraction.
+- Top-source recall counts first-choice matches among answerable queries. Precision includes sources returned for unsupported questions. Abstention is the positive class for the separate answer/abstain matrix. Citation agreement checks accepted IDs and metadata against the local corpus. It cannot validate legal accuracy.
+- Each failure includes category, case, expected and observed values. Multiple checks can fail on one case. Fallback misses are recorded separately. Repeats affect nearest-rank p95 timing only. PDF generation, browser latency, cold starts and local compute costs are outside the reported provider charges.
+
+The held-out run with English Tesseract 5.5.0 recovered 20 of 37 labelled fields, including zero of ten fields across the two rotated scans. All five cases requiring review or rejection were held. Retrieval found the expected top source on 10/10 supported queries, with two false answers among ten unsupported queries. Triage matched 14/24 labels. These small fixture results cannot establish real-world accuracy.
+
 
 To rebuild the small JSON weights in a separate training environment with the project dependencies, install `numpy==2.3.5` and `scikit-learn==1.8.0` and run `python -m evals.train`. Retrain after changing the corpus or features. Training reads only `app/data/legal.json` and `app/data/triage.json`. The runtime uses the Python standard library for model inference.
 
@@ -221,7 +271,7 @@ ruff check app scripts tests evals
 node --check frontend/app.js
 ```
 
-Expect 258 passing tests with English Tesseract installed (optional OCR tests skip when the executable is absent), two PASS lines, no Ruff findings and no Node output. With a server running, check real Chromium at desktop and mobile widths.
+Expect 320 passing tests with English Tesseract installed (optional OCR tests skip when the executable is absent), two PASS lines, no Ruff findings and no Node output. With a server running, check real Chromium at desktop and mobile widths.
 
 ```sh
 python -m pip install playwright
@@ -236,7 +286,7 @@ Alternatively set `CHROMIUM_PATH` to an installed Chromium executable. Expect fi
 1. Connect `mayankraj0508/msme-odr` branch `main` at the repository root. Apply `render.yaml` or confirm the existing service has equivalent settings. Verify the deployed commit in the Render dashboard. An existing manual service may ignore Blueprint changes.
 2. Build with `pip install -r requirements.txt` on Python 3.12.14. Start with `uvicorn app.main:app --host 0.0.0.0 --port $PORT`. The Procfile uses the same command. Set the health path to `/health`.
 3. Keep `ENABLE_OCR=0` unless the installation and resource budget are verified. Set `RBI_BANK_RATE_PERCENT` to a verified value before relying on estimates. Leave `ALLOWED_ORIGINS` empty for same-origin use or supply comma-separated exact browser origins. Render’s RENDER_EXTERNAL_URL is always included when set. The Blueprint lists `https://msme-odr.onrender.com`. Avoid wildcard access. Local overrides can go in an untracked `.env` file.
-4. After a successful build and deploy, run the checks below. Expect HTTP 200 throughout, JS and CSS media types, version 0.7.0 and all five browser PASS lines. Allow for a cold start.
+4. After a successful build and deploy, run the checks below. Expect HTTP 200 throughout, JS and CSS media types, version 0.8.0 and all five browser PASS lines. Allow for a cold start.
 
 ```sh
 base=https://msme-odr.onrender.com

@@ -161,6 +161,37 @@ def check(browser, width):
     fits()
     page.click("#sources summary")
     page.click("#evidence summary")
+    page.click("#reconcile summary")
+    page.fill("#invoice-po", "PO-111")
+    page.fill("#invoice-qty", "12")
+    page.set_input_files(
+        "#records-csv",
+        {
+            "name": "shipment.csv",
+            "mimeType": "text/csv",
+            "buffer": (
+                b"type,reference,date,amount,quantity,invoice_number,po_reference\n"
+                b"po,PO-111,2024-01-15,250000.75,12,,\n"
+                b"challan,DC-123,2024-02-01,250000.75,10,INV-2026-0412,PO-111\n"
+            ),
+        },
+    )
+    expect(page.locator("#record-list fieldset")).to_have_count(2)
+    page.click("#add-entry")
+    page.fill("[data-record=entry] [name=reference]", "PAY-919")
+    page.fill("[data-record=entry] [name=invoice_number]", "INV-2026-0412")
+    page.fill("[data-record=entry] [name=amount]", "12000")
+    page.fill("[data-record=entry] [name=date]", "2024-03-30")
+    retry("reconcile", "#match-btn", 500)
+    expect(page.locator("[data-record=entry] [name=reference]")).to_have_value("PAY-919")
+    page.click("#match-btn")
+    expect(page.locator("#match-results")).to_contain_text("partial deliveries")
+    expect(page.locator("#match-results")).to_contain_text("Records to supply")
+    page.click("#hi")
+    expect(page.locator("#match-results")).to_contain_text("अंतर की जाँच")
+    fits()
+    page.click("#en")
+    page.click("#reconcile summary")
     page.locator(".option-card").nth(1).press("Enter")
     expect(page.locator("#draft-hint")).to_be_hidden()
     fits()
@@ -185,6 +216,8 @@ def check(browser, width):
     fits()
     page.click("#raw")
     raw = page.locator("#notice-body pre").inner_text()
+    expect(page.locator("#match-summary")).to_contain_text("रकम नहीं बदली")
+    assert "PAY-919" not in raw and "partial deliveries" not in raw
     assert raw.startswith("# ") and "North Precision Works" in raw
     page.click("#en")
     page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=BASE)
@@ -200,6 +233,9 @@ def check(browser, width):
             assert content.strip() == raw.strip()
         else:
             data = json.loads(content)
+            report = data["reconciliation"]
+            assert report["advisory_only"] and report["missing_evidence"]
+            assert any(f["code"] == "quantity_mismatch" for f in report["findings"])
             assert data["interest_breakdown"]["principal"] == 228000.75
             assert "raw_text_preview" not in data["extracted_data"]
             assert "Can clear in instalments" not in content
@@ -224,6 +260,11 @@ def check(browser, width):
     page.click("#notice-btn")
     expect(page.locator("#notice-body pre")).to_be_visible()
     draft = json.loads(page.locator("#notice-body").inner_text())
+    assert draft["reconciliation"] == report
+    assert draft["calculation_audit"] == data["interest_breakdown"]
+    with page.expect_download() as notice:
+        page.click("#notice-download")
+    assert json.loads(notice.value.path().read_text())["reconciliation"] == report
     expect(page.locator("#preview")).to_be_enabled()
     page.emulate_media(media="print")
     with pymupdf.open(stream=page.pdf(format="A4"), filetype="pdf") as printed:
@@ -243,6 +284,13 @@ def check(browser, width):
     assert "not an award" in draft["disclaimer"]
     fits()
     page.click("#step3 .back")
+    page.click("#reconcile summary")
+    page.fill("[data-record=challan] [name=quantity]", "12")
+    expect(page.locator("#match-results")).to_contain_text("Compare again")
+    expect(page.locator("nav button").last).to_be_disabled()
+    page.click("#match-btn")
+    expect(page.locator("#match-results")).to_contain_text("Records to supply")
+    expect(page.locator("#match-results")).not_to_contain_text("partial deliveries")
     page.locator(".option-card").first.click()
     expect(page.locator("nav button").last).to_be_disabled()
     page.click("#step2 .back")
@@ -257,7 +305,7 @@ def check(browser, width):
     assert posts.count("/upload-case") == 4 and posts.count("/review-case") == 6
     assert posts.count("/analyze-dispute") == 3 and posts.count("/generate-notice") == 5, posts
     print(
-        f"PASS {width}px, EN/HI, role guard, adjustments, 422/500 retries, 3 offers, notices, exports, print, no reload"
+        f"PASS {width}px, EN/HI, role guard, adjustments, 422/500 retries, 3 offers, reconciliation, notices, exports, print, no reload"
     )
     page.close()
 
@@ -380,7 +428,11 @@ def check_manual_print_and_exports(browser):
     page.click("#analyze-btn")
     expect(page.locator("#step2")).to_be_visible()
     expect(page.locator("#step-hint")).to_contain_text("Step 3")
-    assert "Prompt payment" in printed()
+    page.click("#reconcile summary")
+    page.click("#add-po")
+    page.fill("[data-record=po] [name=reference]", "HIDDEN-PO-22")
+    preview = printed()
+    assert "Prompt payment" in preview and "HIDDEN-PO-22" not in preview
     page.locator(".option-card").first.click()
 
     def fail_markdown(route):
