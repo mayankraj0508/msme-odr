@@ -2,11 +2,14 @@
 
 import base64
 import json
+import math
 import os
 import re
 import shutil
 import subprocess
 import sys
+import time
+from itertools import islice
 
 
 class InvoicePDFError(ValueError):
@@ -24,11 +27,9 @@ TOTAL = re.compile(
 )
 
 
-def _layout(page, cells_on_page=None) -> str:
+def _layout(width, cells_on_page) -> str:
     """Group horizontal cells, then read parallel party blocks down their own columns."""
     rows = []
-    if cells_on_page is None:
-        cells_on_page = page.get_text("words")
     for x, y, _, _, value, *_ in sorted(cells_on_page, key=lambda w: w[1]):
         if not rows or y - rows[-1][0] > 4:
             rows.append((y, []))
@@ -41,7 +42,7 @@ def _layout(page, cells_on_page=None) -> str:
         line = " ".join(w for _, w in words)
         if PARTY.match(line):
             for j, (x, _) in enumerate(words[1:], 1):
-                if x - words[0][0] < page.rect.width * 0.25 or not PARTY.match(
+                if x - words[0][0] < width * 0.25 or not PARTY.match(
                     " ".join(v for _, v in words[j : j + 3])
                 ):
                     continue
@@ -87,49 +88,112 @@ def _layout(page, cells_on_page=None) -> str:
     return "\n".join(output)
 
 
+def _alignment(page) -> float:
+    """Find the correction that concentrates ink into horizontal lines, modulo 180°."""
+    import pymupdf
+
+    scale = min(2, 1024 / max(page.rect.width, page.rect.height, 1))
+    preview = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), colorspace=pymupdf.csGRAY)
+    mask = preview.samples.translate(bytes(int(c < 160) for c in range(256)))
+    # Bound the projection search even on a full-page photograph.
+    stride = max(1, math.ceil(mask.count(1) / 8000))
+    ink = islice(re.finditer(b"\x01", mask), 0, None, stride)
+    points = [divmod(m.start(), preview.width) for m in ink]
+    if not points:
+        raise InvoicePDFError(GUIDANCE)
+    radius = math.ceil(math.hypot(preview.width, preview.height))
+
+    def energy(angle):
+        radians = math.radians(angle)
+        c, s = math.cos(radians), math.sin(radians)
+        rows = [0] * (2 * radius + 1)
+        for y, x in points:
+            rows[round(y * c + x * s) + radius] += 1
+        return sum(n * n for n in rows)
+
+    coarse = max((axis + d for axis in (0, 90) for d in range(-6, 7)), key=energy)
+    fine = max((coarse + d / 5 for d in range(-4, 5)), key=energy)
+    # Ignore small apparent gains from resampling an already level page.
+    axis = 90 if coarse > 45 else 0
+    return fine if energy(fine) > 1.03 * energy(axis) else axis
+
+
 def _ocr(page) -> tuple[str, list]:
     binary = shutil.which("tesseract")
     if not binary or os.getenv("ENABLE_OCR") != "1":
         raise InvoicePDFError(GUIDANCE)
     import pymupdf
 
-    scale = min(2.5, 2200 / max(page.rect.width, page.rect.height, 1))
-    image = page.get_pixmap(
-        matrix=pymupdf.Matrix(scale, scale), colorspace=pymupdf.csGRAY, alpha=False
-    )
-    try:
-        result = subprocess.run(
-            [binary, "stdin", "stdout", "-l", "eng", "--psm", "6", "tsv"],
-            input=image.tobytes("png"),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            env={**os.environ, "OMP_THREAD_LIMIT": "1"},
-            timeout=4,
-            check=True,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise InvoicePDFError(GUIDANCE) from exc
-    words = []
-    for row in result.stdout.decode("utf-8", errors="replace").splitlines()[1:]:
-        cols = row.split("\t", 11)
-        if len(cols) != 12 or cols[0] != "5" or not cols[-1].strip():
-            continue
-        x, y, w, h = map(int, cols[6:10])
-        words.append(
-            [
-                x / image.width,
-                y / image.height,
-                (x + w) / image.width,
-                (y + h) / image.height,
-                cols[-1],
-                max(0, float(cols[10]) / 100),
-            ]
-        )
-    # OCR line strings can splice the billed buyer into the supplier's name.
-    cells = [
-        (x * page.rect.width, y * page.rect.height, r, b, word) for x, y, r, b, word, _ in words
-    ]
-    return _layout(page, cells), words
+    deadline = time.monotonic() + 4
+
+    def tesseract(png, *args, optional=False):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise InvoicePDFError(GUIDANCE)
+        try:
+            result = subprocess.run(
+                [binary, "stdin", "stdout", *args],
+                input=png,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                env={**os.environ, "OMP_THREAD_LIMIT": "1"},
+                timeout=min(1, remaining) if optional else remaining,
+                check=True,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            if optional:
+                return ""
+            raise InvoicePDFError(GUIDANCE) from exc
+        return result.stdout.decode("utf-8", errors="replace")
+
+    angle = _alignment(page)
+    bounds = page.rect * pymupdf.Matrix(angle)
+    scale = min(2.5, 2198 / max(bounds.width, bounds.height, 1))
+
+    def render(degrees):
+        matrix = pymupdf.Matrix(scale, scale).prerotate(degrees)
+        image = page.get_pixmap(matrix=matrix, colorspace=pymupdf.csGRAY, alpha=False)
+        return matrix, image, image.tobytes("png")
+
+    matrix, image, png = render(angle)
+    # Projection cannot distinguish upright from upside down. Orientation/script
+    # data is optional. Sparse pages can also leave Tesseract's OSD undecided.
+    osd = tesseract(png, "--psm", "0", "-l", "osd", "-c", "min_characters_to_try=20", optional=True)
+    if re.search(r"(?m)^Rotate: 180$", osd):
+        angle += 180
+        matrix, image, png = render(angle)
+
+    for attempt in range(2):
+        if attempt:
+            matrix, image, png = render(angle + 180)
+        tsv = tesseract(png, "-l", "eng", "--psm", "6", "tsv")
+        cells, words = [], []
+        inverse = ~matrix
+        for row in tsv.splitlines()[1:]:
+            cols = row.split("\t", 11)
+            if len(cols) != 12 or cols[0] != "5" or not cols[-1].strip():
+                continue
+            x, y, w, h = map(int, cols[6:10])
+            cells.append((x / scale, y / scale, w, h, cols[-1]))
+            # Read in upright coordinates but report evidence on the original page.
+            left, top = x + image.x, y + image.y
+            box = pymupdf.Rect(left, top, left + w, top + h) * inverse & page.rect
+            if not box.is_empty:
+                words.append(
+                    [
+                        box.x0 / page.rect.width,
+                        box.y0 / page.rect.height,
+                        box.x1 / page.rect.width,
+                        box.y1 / page.rect.height,
+                        cols[-1],
+                        max(0, float(cols[10]) / 100),
+                    ]
+                )
+        # Retry the opposite orientation only when recognition is weak. Never
+        # use an extracted amount to choose between orientations.
+        if words and sum(w[5] for w in words) >= 0.5 * len(words):
+            return _layout(image.width / scale, cells), words
+    raise InvoicePDFError(GUIDANCE)
 
 
 def read_pages() -> dict:
@@ -172,7 +236,7 @@ def read_pages() -> dict:
                 r"(?im)^(?:supplier|seller|vendor|buyer|bill(?:ed)? to|customer|grand total|total|invoice total)\b",
                 text,
             ):
-                text = _layout(page)
+                text = _layout(page.rect.width, page.get_text("words"))
             # A logo or signature is not evidence that the invoice itself is a scan.
             image_area = sum(pymupdf.Rect(i["bbox"]).get_area() for i in page.get_image_info())
             if image_area > page.rect.get_area() * 0.25 and (

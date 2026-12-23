@@ -51,6 +51,52 @@ def snippet(row, score):
     )
 
 
+# The corpus explains the multiplier. It contains no time series of notified
+# rates, and the MSMED summaries do not cover tenancy or consumer finance.
+OUTSIDE_SCOPE = re.compile(
+    r"\b(?:today|current|latest|live|gst|cgst|igst|income[ -]?tax|companies act|contract act|ipc"
+    r"|landlords?|tenants?|tenancy|rent(?:al|s)?|leases?|mortgages?|credit cards?"
+    r"|(?:home|personal|student|car|housing|consumer) loans?|repo rate)\b"
+    r"|आज|वर्तमान|अभी की|जीएसटी|आयकर|किराय|मकान मालिक|गृह ऋण|रेपो दर"
+)
+RATE = re.compile(r"\brates?\b|(?<![\w\u0900-\u097f])दर(?:ें|ों)?(?![\w\u0900-\u097f])")
+RATE_VALUE = re.compile(
+    r"\b(?:19|20)\d{2}\b|\b\d{1,2}[-/.]\d{1,2}[-/.]\d{2}\b|%"
+    r"|\b(?:historical|history|specific|exact|yesterday|previous|prevailing|as of|last (?:month|year)"
+    r"|rate (?:table|schedule|in force)|what was|what were)\b"
+    r"|\b(?:in |for |on |as of |\d{1,2} )(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?"
+    r"|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b"
+    r"|कितनी थी|उस समय|पिछल|प्रतिशत|सूची|इतिहास"
+)
+RATE_RULE = re.compile(
+    r"\b(?:formula|calculat\w*|apply|applied|multipl\w*|compound\w*|monthly|times|rests?)\b"
+    r"|गणना|हिसाब|गुन|गुण|चक्रवृद्धि|मासिक"
+)
+
+
+def _outside_sources(query: str) -> bool:
+    text = " ".join(query.casefold().split())
+    if OUTSIDE_SCOPE.search(text):
+        return True
+    # A statute name is not a date request. A section number alone cannot
+    # license a historical rate lookup, even when ranking gives it a boost.
+    text = re.sub(r"\bmsmed act,? 2006\b", "msmed act", text)
+    if not RATE.search(text):
+        return bool(
+            re.search(r"\brbi\b|आरबीआई|रिज़र्व बैंक", text)
+            and re.search(r"\bnotifications?\b|अधिसूचना", text)
+            and RATE_VALUE.search(text)
+        )
+    if RATE_VALUE.search(text):
+        return True
+    if RATE_RULE.search(text):
+        return False
+    # Section 16 itself specifies a statutory rate relative to the bank rate.
+    return bool(re.search(r"\b(?:bank|rbi)\b|बैंक|आरबीआई", text)) or not re.search(
+        r"(?:section|धारा|§)\s*16\b", text
+    )
+
+
 def search(query: str, top_k: int = 3) -> dict:
     rows, bags, idf, vectors, projection, embeddings = index()
     use_dense = enabled("ENABLE_HYBRID_RAG", True) and bool(projection)
@@ -64,12 +110,7 @@ def search(query: str, top_k: int = 3) -> dict:
         anchors.add("act-2b")
     ids = {r["id"] for r in rows}
     unknown = anchors - ids - {"act-18", "act-2", "act-18-2"}
-    out_of_scope = re.search(
-        r"(?i)\b(?:today|current|latest|live|gst|cgst|igst|income[ -]?tax|companies act|contract act|ipc)\b"
-        r"|आज|वर्तमान|अभी की|जीएसटी|आयकर",
-        query,
-    )
-    if unknown or out_of_scope:
+    if unknown or _outside_sources(query):
         return {
             "method": method,
             "abstention_flag": True,

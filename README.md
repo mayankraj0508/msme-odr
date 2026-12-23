@@ -51,7 +51,9 @@ Download [synthetic invoice INV-2026-041](tests/fixtures/INV-2026-041.pdf) and u
 
 PyMuPDF reads native text first. It groups horizontal cells and uses coordinates for side-by-side party blocks. A page where image boxes cover more than one quarter of the page and the text lacks an apparent amount triggers the optional local OCR path. This heuristic can miss faint, cropped, vector or badly encoded text. Password-protected or ambiguous documents need a clean export.
 
-Leave `ENABLE_OCR=0` on Render Free. There is no OCR installation in the pip dependencies or build command. To test in an adequately provisioned environment, verify `tesseract --list-langs` includes `eng`, set `ENABLE_OCR=1` and restart. At most two pages are rendered in grayscale at up to 2200 pixels per side, with a four-second timeout per OCR invocation. The isolated reader has a 12-second timeout and a 320 MiB address-space cap per process on Linux. These are guardrails, not an aggregate RAM guarantee. Missing or failed OCR gives a 422 with guidance. Use the original searchable PDF or OCR a straight 300 dpi scan locally and confirm the total and dates are selectable. Verify every OCR digit and party manually.
+Leave `ENABLE_OCR=0` on Render Free. There is no OCR installation in the pip dependencies or build command. To test in an adequately provisioned environment, verify `tesseract --list-langs` includes `eng`, set `ENABLE_OCR=1` and restart. The reader handles up to two scan pages in grayscale at up to 2200 pixels per side. Alignment and all Tesseract calls share a four-second budget per page. The isolated reader has a 12-second timeout and a 320 MiB address-space cap per process on Linux. These are guardrails, not an aggregate RAM guarantee. Missing or failed OCR gives a 422 with guidance. Use the original searchable PDF or OCR a straight 300 dpi scan locally and confirm the total and dates are selectable. Verify every OCR digit and party manually.
+
+Before recognition, the reader samples up to 8,000 dark pixels on a thumbnail. It scores how tightly ink lines up in rows across both axes, testing whole degrees up to ±6° and refining in 0.2° steps. Small tilts require a 3% improvement over a straight axis. Optional Tesseract `osd` data helps distinguish upside-down text. Without it, or when orientation detection fails, the reader can still try both directions. An empty result or mean word confidence below 50/100 triggers one opposite-direction attempt. If both fail the reader requests a better copy. These thresholds are heuristics. Coordinates refer to the original upload and OCR fields still need review in the workbench.
 
 ### How extraction works
 
@@ -177,9 +179,9 @@ The UI submits `review_document=true` to `/upload-case`. The additive `document_
 
 `POST /research` accepts `{"query":"धारा 16 में ब्याज कैसे लगता है?"}`. Each hit carries English and Hindi notes, source, URL, section, kind, chunk ID, score and abstention flag. An abstention returns no citations and an explanation. The [12 bilingual summaries](app/data/legal.json) cover MSMED provisions reproduced in the Mahakali Foods judgment, historical RBI guidance, and two Council matters as reported in Supreme Court decisions. The linked transcripts are secondary reproductions. The Jaipur order was set aside. These are research notes, with no claim of complete or current coverage.
 
-Search combines BM25-style term saturation (35%), cosine similarity in a 10-dimensional latent semantic space (30%), query coverage (25%) and keyword support (10%). Explicit section matches receive a score of 0.9 plus 10% of that result. A lexical evidence gate, minimum 0.30 and a relative cut at 90% of the best score suppress weak matches. Recognised section anchors survive the relative cut. The scores indicate relevance only. Search abstains on unsupported sections, selected unrelated laws and requests for live information. These filters are heuristic. Research queries and triage suggestions never become authoritative notice citations.
+Search combines BM25-style term saturation (35%), cosine similarity in a 10-dimensional latent semantic space (30%), query coverage (25%) and keyword support (10%). Explicit section matches receive a score of 0.9 plus 10% of that result. A lexical evidence gate, minimum 0.30 and a relative cut at 90% of the best score suppress weak matches. Recognised section anchors survive the relative cut. The scores indicate relevance only. Before ranking, search screens for unsupported sections, selected unrelated laws, tenancy and consumer credit, and requests for live or dated bank rates. Section 16 can explain a multiplier but cannot supply a historical RBI rate. These filters are heuristic. Research queries and triage suggestions never become authoritative notice citations.
 
-`POST /triage` accepts `{"kind":"challan","text":"Ordered 70 received 55","available":["purchase_order"]}`. Supported kinds are `challan`, `reply` and `objection`. Enter a redacted excerpt separately from private Step 1 notes. The service classifies it with a 2,048-feature character and word model trained on 92 authored examples. Weak scores below 0.40 fall back to rules. Quantity discrepancies and explicit negatives have separate checks. A timing request (`delay_tactic`) carries no finding of intent. The checklist subtracts documents marked as available. All six labels, including `other`, are advisory.
+`POST /triage` accepts `{"kind":"challan","text":"Ordered 70 received 55","available":["purchase_order"]}`. Supported kinds are `challan`, `reply` and `objection`. Enter a redacted excerpt separately from private Step 1 notes. The service classifies it with a 2,048-feature character and word model trained on 92 authored examples. Weak scores below 0.40 fall back to rules. Separate rules check comparable delivery counts, unit-price differences, explicit negatives and timing requests. They recognise selected Hindi number words from zero to twenty and mixed-language receipt descriptions. A matching count suppresses a predicted shortage. A timing or price tag never posts a financial adjustment. A timing request (`delay_tactic`) carries no finding of intent. The checklist subtracts documents marked as available. All six labels, including `other`, are advisory.
 
 ### Step 2 · Reconcile supporting records
 
@@ -244,8 +246,23 @@ Confusion matrices use expected labels as rows. Precision is TP / (TP + FP), rec
 - Top-source recall counts first-choice matches among answerable queries. Precision includes sources returned for unsupported questions. Abstention is the positive class for the separate answer/abstain matrix. Citation agreement checks accepted IDs and metadata against the local corpus. It cannot validate legal accuracy.
 - Each failure includes category, case, expected and observed values. Multiple checks can fail on one case. Fallback misses are recorded separately. Repeats affect nearest-rank p95 timing only. PDF generation, browser latency, cold starts and local compute costs are outside the reported provider charges.
 
-The held-out run with English Tesseract 5.5.0 recovered 20 of 37 labelled fields, including zero of ten fields across the two rotated scans. All five cases requiring review or rejection were held. Retrieval found the expected top source on 10/10 supported queries, with two false answers among ten unsupported queries. Triage matched 14/24 labels. These small fixture results cannot establish real-world accuracy.
+### v0.8.0 comparison against `5f634a1`
 
+The same synthetic `heldout` split ran before and after the changes with Tesseract 5.5.0 and English language data. The failures informed these rules. Treat these numbers as regression checks. Independent validation requires a fresh split.
+
+| Check | Before | After | Change in percentage points |
+|---|---:|---:|---:|
+| Fields on rotated scans | 0/10 | 10/10 | +100.0 |
+| All labelled fields | 20/37 | 30/37 | +27.0 |
+| Triage accuracy | 14/24 | 24/24 | +41.7 |
+| Triage macro F1 | 62.2% | 100.0% | +37.8 |
+| Abstention recall | 8/10 | 10/10 | +20.0 |
+| Abstention precision | 8/8 | 10/10 | 0.0 |
+| Top source on answerable questions | 10/10 | 10/10 | 0.0 |
+| Accepted citations returned | 10/12 | 10/10 | +16.7 |
+| Required review or rejection | 5/5 | 5/5 | 0.0 |
+
+The two rotated scans are 90° and 180°. The [scan regressions](tests/test_scan_orientation.py) test 270° and tilted pages separately. The corrupted text slice remains at 3/10 fields. The reader rejects a corrupted amount and misses two damaged labels on another invoice. The rules-only triage fallback still misses three of 24 examples. The model weights, sources, examples and scoring are unchanged.
 
 To rebuild the small JSON weights in a separate training environment with the project dependencies, install `numpy==2.3.5` and `scikit-learn==1.8.0` and run `python -m evals.train`. Retrain after changing the corpus or features. Training reads only `app/data/legal.json` and `app/data/triage.json`. The runtime uses the Python standard library for model inference.
 
@@ -257,7 +274,7 @@ To rebuild the small JSON weights in a separate training environment with the pr
 - External providers are optional. The automated suite exercises the wire format and verifier with simulated responses. Validate the selected models, costs, privacy and latency separately before enabling them.
 
 
-On the bundled development set, hybrid retrieval found the expected first source for 17 of 18 answerable questions. TF-IDF found 15. The trained classifier plus rules matched 16 of 18 labels, compared with 14 for rules alone. The system abstained on all nine unsupported questions and one answerable Hindi question. Both remaining triage misses were classified as `other`.
+On the bundled development set, hybrid retrieval found the expected first source for 17 of 18 answerable questions. TF-IDF found 15. The trained classifier plus rules matched 18 of 18 labels, compared with 16 for rules alone. The system abstained on all nine unsupported questions and one answerable Hindi question.
 
 ## Verification
 
@@ -271,7 +288,7 @@ ruff check app scripts tests evals
 node --check frontend/app.js
 ```
 
-Expect 320 passing tests with English Tesseract installed (optional OCR tests skip when the executable is absent), two PASS lines, no Ruff findings and no Node output. With a server running, check real Chromium at desktop and mobile widths.
+Expect 362 passing tests with English Tesseract installed (optional OCR tests skip when the executable is absent), two PASS lines, no Ruff findings and no Node output. With a server running, check real Chromium at desktop and mobile widths.
 
 ```sh
 python -m pip install playwright
